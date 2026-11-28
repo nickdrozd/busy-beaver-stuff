@@ -1,206 +1,119 @@
 from typing import TYPE_CHECKING
 from unittest import TestCase
 
+import tm.rust_stuff as rust
 from test.prog_data import *
-from tm.rust_stuff import (
-    bkw_cant_blank,
-    bkw_cant_halt,
-    bkw_cant_spinout,
-    bkw_cant_twostep,
-    bkw_cant_zloop,
-    far_cant_blank,
-    far_cant_halt,
-    far_cant_spinout,
-)
-from tools.graph import Graph as GraphPy
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-
-    from tm.rust_stuff import BackwardResult
-
-    type BackwardReasoner = Callable[
-        [str, int],
-        BackwardResult,
-    ]
+    from typing import Any
 
 ########################################
 
-BKW_LIMIT = 3_000
+BKW_LIMIT = 10_000
+FAR_LIMIT = 6
 
-########################################
+TRUE_POSITIVES: dict[Goal, set[str]] = {
+    'halt': NONHALTERS,
+    'blank': NONBLANKERS,
+    'spinout': NONSPINNERS,
+    'twostep': NONTWOSTEPPERS,
+    'zloop': NONZLOOPERS,
+}
 
-def get_holdouts(path: str) -> set[str]:
-    holdouts: set[str] = set()
+TRUE_NEGATIVES: dict[Goal, set[str]] = {
+    'halt': HALTERS,
+    'blank': BLANKERS,
+    'spinout': SPINNERS,
+    'twostep': TWOSTEPPERS,
+    'zloop': ZLOOPERS,
+}
 
-    with open(f'test/data/holdouts/{path}.prog') as progs:
-        holdouts.update(prog.strip() for prog in progs)
-
-    return holdouts
-
-
-HALT_HOLDOUTS = get_holdouts('halt') | get_holdouts('5-2-0')
-BLANK_HOLDOUTS = get_holdouts('blank')
-SPINOUT_HOLDOUTS = get_holdouts('spinout')
+HOLDOUTS: dict[Goal, set[str]] = {
+    'halt': HALT_HOLDOUTS,
+    'blank': BLANK_HOLDOUTS,
+    'spinout': SPINOUT_HOLDOUTS,
+}
 
 ########################################
 
 class DeciderTest(TestCase):
-    false_negatives: dict[Goal, set[str]]
+    name: Decider
+
+    limit: int
+
+    goals: tuple[Goal, ...] = 'halt', 'blank', 'spinout'
+
+    @property
+    def false_negatives(self) -> dict[Goal, set[str]]:
+        return FALSE_NEGATIVES[self.name]
+
+    def get_decider(self, goal: Goal) -> Callable[[str, int], Any]:  # type: ignore[explicit-any]
+        return getattr(rust, f'{self.name}_cant_{goal}')             # type: ignore[no-any-return]
+
+    def refutes(self, goal: Goal, prog: str) -> bool:
+        return self.get_decider(goal)(prog, self.limit)              # type: ignore[no-any-return]
+
+    def test_true_positives(self):
+        for goal in self.goals:
+            print(goal)
+
+            for prog in TRUE_POSITIVES[goal] - self.false_negatives[goal]:
+                self.assertTrue(
+                    self.refutes(goal, prog),
+                    f'{goal} false negative: "{prog}"')
+
+    def test_true_negatives(self):
+        for goal in self.goals:
+            print(goal)
+
+            for prog in TRUE_NEGATIVES[goal]:
+                self.assertFalse(
+                    self.refutes(goal, prog),
+                    f'{goal} false positive: "{prog}"')
+
+    def test_false_negatives(self):
+        self.assert_unsolved(self.false_negatives)
+
+    def test_holdouts(self):
+        self.assert_unsolved(HOLDOUTS)
+
+    def assert_unsolved(self, cases: dict[Goal, set[str]]):
+        for goal in self.goals:
+            if not (progs := cases.get(goal)):
+                continue
+
+            print(goal)
+
+            solved = {
+                prog for prog in progs
+                if self.refutes(goal, prog)
+            }
+
+            with self.subTest(goal = goal):
+                if solved:
+                    self.fail('\n' + '\n'.join(sorted(solved)))
 
 ########################################
 
-BACKWARD_REASONERS: dict[Goal, BackwardReasoner] = {
-    "halt": bkw_cant_halt,
-    "blank": bkw_cant_blank,
-    "spinout": bkw_cant_spinout,
-    "twostep": bkw_cant_twostep,
-    "zloop": bkw_cant_zloop,
-}
-
 class Bkw(DeciderTest):
-    false_negatives = FALSE_NEGATIVES['bkw']
+    name = 'bkw'
+    limit = BKW_LIMIT
+    goals = *DeciderTest.goals, 'twostep', 'zloop'
 
-    def assert_could_halt_backward(self, prog: str):
-        self.assertFalse(
-            bkw_cant_halt(prog, steps = BKW_LIMIT).is_refuted(),
-            f'halt false positive: "{prog}"')
-
-    def assert_could_blank_backward(self, prog: str):
-        self.assertFalse(
-            bkw_cant_blank(prog, steps = BKW_LIMIT).is_refuted(),
-            f'blank false positive: "{prog}"')
-
-    def assert_could_spinout_backward(self, prog: str):
-        self.assertFalse(
-            bkw_cant_spinout(prog, steps = BKW_LIMIT).is_refuted(),
-            f'spinout false positive: "{prog}"')
-
-    def assert_could_twostep_backward(self, prog: str):
-        self.assertFalse(
-            bkw_cant_twostep(prog, steps = BKW_LIMIT).is_refuted(),
-            f'twostep false positive: "{prog}"')
-
-    def assert_could_zloop_backward(self, prog: str):
-        self.assertFalse(
-            bkw_cant_zloop(prog, steps = BKW_LIMIT).is_refuted(),
-            f'zloop false positive: "{prog}"')
-
-    def assert_cant_halt_backward(self, prog: str):
-        if prog in self.false_negatives['halt'] | RECUR_FAST | IRREGULAR:
-            return
-
-        self.assertTrue(
-            bkw_cant_halt(prog, steps = BKW_LIMIT).is_refuted(),
-            f'halt false negative: "{prog}"')
-
-    def assert_cant_blank_backward(self, prog: str):
-        if prog in self.false_negatives['blank'] | RECUR_FAST:
-            return
-
-        self.assertTrue(
-            bkw_cant_blank(prog, steps = BKW_LIMIT).is_refuted(),
-            f'blank false negative: "{prog}"')
-
-    def assert_cant_spinout_backward(self, prog: str):
-        if prog in self.false_negatives['spinout'] | RECUR_FAST:
-            return
-
-        self.assertTrue(
-            bkw_cant_spinout(prog, steps = BKW_LIMIT).is_refuted(),
-            f'spinout false negative: "{prog}"')
-
-    def assert_cant_twostep_backward(self, prog: str):
-        if prog in self.false_negatives['twostep']:
-            return
-
-        self.assertTrue(
-            bkw_cant_twostep(prog, steps = BKW_LIMIT).is_refuted(),
-            f'twostep false negative: "{prog}"')
-
-    def assert_cant_zloop_backward(self, prog: str):
-        if prog in self.false_negatives['zloop']:
-            return
-
-        self.assertTrue(
-            bkw_cant_zloop(prog, steps = BKW_LIMIT).is_refuted(),
-            f'zloop false negative: "{prog}"')
-
-    ########################################
-
-    def test_true_positives(self):
-        for prog in NONHALTERS:
-            self.assert_cant_halt_backward(prog)
-
-        for prog in NONSPINNERS:
-            self.assert_cant_spinout_backward(prog)
-
-        for prog in NONBLANKERS:
-            self.assert_cant_blank_backward(prog)
-
-        for prog in HALTERS | SPINNERS | (RECURS - TWOSTEPPERS):
-            self.assert_cant_twostep_backward(prog)
-
-        for prog in HALTERS | SPINNERS | (RECURS - ZLOOPERS - ZLOOPY):
-            self.assert_cant_zloop_backward(prog)
-
-    def test_true_negatives(self):
-        for prog in HALTERS:
-            self.assert_could_halt_backward(prog)
-
-        for prog in SPINNERS:
-            self.assert_could_spinout_backward(prog)
-
-        for prog in BLANKERS:
-            self.assert_could_blank_backward(prog)
-
-        for prog in TWOSTEPPERS:
-            self.assert_could_twostep_backward(prog)
-
-        for prog in ZLOOPERS:
-            self.assert_could_zloop_backward(prog)
-
-    def test_holdouts(self):
-        for prog in HALT_HOLDOUTS | IRREGULAR:
-            self.assert_could_halt_backward(prog)
-
-        for prog in BLANK_HOLDOUTS:
-            self.assert_could_blank_backward(prog)
-
-        for prog in SPINOUT_HOLDOUTS:
-            self.assert_could_spinout_backward(prog)
-
-    def test_false_negatives(self):
-        solved: dict[Goal, set[str]] = {
-            goal: set()
-            for goal in self.false_negatives
-        }
-
-        for goal, progs in self.false_negatives.items():
-            for prog in progs:
-                result = BACKWARD_REASONERS[goal](prog, BKW_LIMIT)
-
-                if result.is_refuted():
-                    solved[goal].add(prog)
-
-        if any(progs for progs in solved.values()):
-            for goal, progs in solved.items():
-                print(goal)
-                for prog in progs:
-                    print(prog)
-
-            raise AssertionError
+    def refutes(self, goal: Goal, prog: str) -> bool:
+        return self.get_decider(goal)(prog, self.limit).is_refuted()  # type: ignore[no-any-return]
 
     def test_steps(self):
         changed = False
 
-        for cat, data in BACKWARD_STEPS.items():
-            print(cat)
+        for goal, data in BACKWARD_STEPS.items():
+            print(goal)
 
-            bkw = BACKWARD_REASONERS[cat]
+            bkw = self.get_decider(goal)
 
             for prog, steps in data.items():
-                if (result := bkw(prog, BKW_LIMIT).step) != steps:
+                if (result := bkw(prog, self.limit).step) != steps:
                     print(f'"{prog}" {result}')
                     changed = True
 
@@ -209,76 +122,5 @@ class Bkw(DeciderTest):
 ########################################
 
 class Far(DeciderTest):
-    false_negatives = FALSE_NEGATIVES['far']
-
-    def test_true_positives(self):
-        for prog in NONHALTERS:
-            if not far_cant_halt(prog, 3):
-                self.assertIn(prog, self.false_negatives['halt'] | IRREGULAR)
-
-        for prog in NONBLANKERS:
-            if not far_cant_blank(prog, 6):
-                self.assertIn(prog, self.false_negatives['blank'] | RECUR_FAST)
-
-        for prog in NONSPINNERS:
-            if not far_cant_spinout(prog, 4):
-                self.assertIn(prog, self.false_negatives['spinout'] | RECUR_FAST)
-
-    def test_true_negatives(self):
-        for prog in HALTERS:
-            self.assertFalse(
-                far_cant_halt(prog, 3))
-
-        for prog in BLANKERS:
-            self.assertFalse(
-                far_cant_blank(prog, 3))
-
-        for prog in SPINNERS:
-            self.assertFalse(
-                far_cant_spinout(prog, 3))
-
-    def test_false_negatives(self):
-        new_solved = False
-
-        print('halt')
-        for prog in self.false_negatives['halt']:
-            if far_cant_halt(prog, 6):
-                print(prog)
-                new_solved = True
-
-        print('blank')
-        for prog in self.false_negatives['blank']:
-            if far_cant_blank(prog, 6):
-                print(prog)
-                new_solved = True
-
-        print('spinout')
-        for prog in self.false_negatives['spinout']:
-            if far_cant_spinout(prog, 6):
-                print(prog)
-                new_solved = True
-
-        self.assertFalse(new_solved)
-
-    def test_holdouts(self):
-        new_solved = False
-
-        print('blank')
-        for prog in BLANK_HOLDOUTS:
-            if far_cant_blank(prog, 3):
-                print(prog)
-                new_solved = True
-
-        print('spinout')
-        for prog in SPINOUT_HOLDOUTS:
-            if far_cant_spinout(prog, 3):
-                print(prog)
-                new_solved = True
-
-        print('halt')
-        for prog in HALT_HOLDOUTS | IRREGULAR:
-            if far_cant_halt(prog, 3):
-                print(prog)
-                new_solved = True
-
-        self.assertFalse(new_solved)
+    name = 'far'
+    limit = FAR_LIMIT

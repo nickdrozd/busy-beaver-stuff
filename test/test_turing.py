@@ -163,7 +163,7 @@ class Simple(TuringTest):
         self.machine = run_quick_machine(prog, sim_lim)
 
     def test_simple(self):
-        for prog in HALTERS | SPINNERS | RECURS | INFRUL | IRREGULAR:
+        for prog in HALTERS | SPINNERS | RECURS | INFRUL:
             self.assert_simple(prog)
 
     def test_halt(self):
@@ -925,6 +925,29 @@ class Prover(RunProver):
 
             self.assertIsNotNone(
                 self.machine.infrul)
+
+    def test_false_negatives(self):
+        for fns in FALSE_NEGATIVES.values():
+            for goal, progs in fns.items():
+                for prog in progs:
+                    if prog in PROVER_FAILURES:
+                        continue
+
+                    self.run_bb(
+                        prog,
+                        sim_lim = 10_000,
+                        analyze = False,
+                    )
+
+                    match goal:
+                        case 'halt':
+                            check = bool(self.machine.undfnd)
+                        case 'blank':
+                            check = bool(self.machine.blanks)
+                        case 'spinout' | 'zloop' | 'twostep':
+                            check = bool(self.machine.spnout)
+
+                    self.assertFalse(check, (goal, prog))
 
     def test_steps(self):
         for cat, progs in BACKWARD_STEPS.items():

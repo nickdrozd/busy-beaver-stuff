@@ -534,10 +534,6 @@ ZLOOPERS = {
     "1RB ...  1RC 0RF  1RD 0LF  1LE 0RC  1LD 0RE  1LC 1RA",
 }
 
-ZLOOPY = {
-    "1RB 1LB  1LA 0RC  0LD 0RB  0LC ...",
-}
-
 MULTISPIN = {
     "1RB 0LB  1LB 1RA",
     "1RB 0RB  1LB 1RA",
@@ -1555,11 +1551,6 @@ GIANT_CHILDREN = {
     "1RB 1LE  0LC 0LB  0LD 1LC  1RD 1RA  1RC 0LA",
     "1RB 1LE  0LC 0LB  0LD 1LC  1RD 1RA  1LA 0LA",
     "1RB 1LE  0LC 0LB  0LD 1LC  1RD 1RA  1LC 0LA",
-}
-
-IRREGULAR = {
-    "1RB ...  0LC 1RE  0LD 1LC  1RA 1LB  0RB 0RA",  # skelet 17
-    "1RB 1RE  1LC 1RB  0RA 0LD  1LB 1LD  ... 0RA",  # finned 3
 }
 
 SPAGHETTI = {
@@ -2598,6 +2589,8 @@ PROVER_FAILURES = {
     "1RB 1LB 3RA 4LA 2LA 4LB  2LA 2RB 3LB 1LA 5RA ...",
 
     "1RB ...  1LC 0LD  1RA 0LD  1RE 0LC  0RE 1RF  1LF 1LB",
+    "1RB ...  1LC 1LB  1RA 0LD  1RE 0LC  0RE 0RF  1LA 0LA",
+    "1RB ...  1LC 1LB  1RA 0LD  1RE 0LC  0RE 1RF  1LB 1LC",
     "1RB 1LB  1LC ...  1RA 0LD  1RE 0LC  0RE 1RF  1LA 1LC",
 }
 
@@ -4051,14 +4044,14 @@ type Decider = Literal[
 
 FALSE_NEGATIVE_COUNTS: dict[Decider, dict[Goal, int]] = {
     "far": {
-        "halt": 19,
-        "blank": 1,
-        "spinout": 2,
+        "halt": 20,
+        "blank": 3,
+        "spinout": 8,
     },
     "bkw": {
-        "halt": 36,
-        "blank": 0,
-        "spinout": 6,
+        "halt": 37,
+        "blank": 9,
+        "spinout": 24,
         "twostep": 0,
         "zloop": 0,
     },
@@ -4069,6 +4062,7 @@ FALSE_NEGATIVES: dict[Decider, dict[Goal, set[str]]] = {
         "halt": {
             "1RB 2RA 1LB  0LC 0RA 1LA  ... 2LA ...",
             "1RB 1RD  1LC 0RC  1RA 1LD  0RE 0LB  ... 1RC",
+            "1RB 1RE  1LC 1RB  0RA 0LD  1LB 1LD  ... 0RA",
             "1RB ...  1LC 0LD  1RA 0LD  1RE 0LC  0RE 1RF  1LF 1LB",
             "1RB ...  1LC 1LB  1RA 0LD  1RE 0LC  0RE 0RF  1LA 0LA",
             "1RB ...  1LC 1LB  1RA 0LD  1RE 0LC  0RE 1RF  1LB 1LC",
@@ -4088,9 +4082,17 @@ FALSE_NEGATIVES: dict[Decider, dict[Goal, set[str]]] = {
             "1RB 1RA  0RC 1RF  1RD ...  0LE 1LE  1RA 1LD  1RD 0LF",
         },
         "blank": {
+            "1RB 0LC  0LC 1RA  0RA 1LD  1LC 0RA",
+            "1RB 0LC  1LB 1RA  0RA 1LD  1LC 0RA",
             "1RB 0LD  1RC 1RF  0LA 0RC  0LE 1LD  0RF 1LE  1LA 0RB",
         },
         "spinout": {
+            "1RB 2RA 3LA 0RB  2LB 3LA 1LB 2RB",
+            "1RB 2RA 3LB 2RA  0LB 2LA 3LA 0RA",
+            "1RB 2RB 3LA 2RA  2LB 1LA 1LB 3RB",
+            "1RB 3RB 1RA 0RA  2LB 2LA 1LA 3LB",
+            "1RB 1LC  1LB 1RA  0LC 0LD  0RA 0RD",
+            "1RB 1LC  1LC 1RA  0LC 0LD  0RA 0RD",
             "1RB 0RC  1LC 1RA  0RC 1RD  1LE 0RB  1LB 0LD",
             "1RB 0RC 1LB  2LC 2RD 1LC  1RC 0LC 1LB  ... 1RA ...",
         },
@@ -4102,6 +4104,7 @@ FALSE_NEGATIVES: dict[Decider, dict[Goal, set[str]]] = {
             "1RB 0RB ...  2LC 1RB 1LA  2RA 1LC 0LC",
             "1RB 2RA 1LB  0LC 0RA 1LA  ... 2LA ...",
             "1RB 1RD  1LC 0RC  1RA 1LD  0RE 0LB  ... 1RC",
+            "1RB 1RE  1LC 1RB  0RA 0LD  1LB 1LD  ... 0RA",
             "1RB 0LA 2LA ...  2RC ... 0RC ...  3LA ... 2RC 2LB",
             "1RB 0RB ... ...  2LC 1RB 1LA ...  3RA 1LC ... 0LC",
             "1RB 3LA ... 1LA  1RC 0RA 1LA 3RB  2LA ... ... ...",
@@ -4134,8 +4137,36 @@ FALSE_NEGATIVES: dict[Decider, dict[Goal, set[str]]] = {
             "1RB ... ... ...  0RC ... 2RC ...  2LD ... 3LC 2RC  0RB ... 0LD ...",
             "1RB ... ... ...  0RC ... 3LB ...  2LD ... 3LC 2RC  0RB ... 0LD ...",
         },
-        "blank": set(),
+        "blank": {
+            "1RB 0RA 3LA 0RB  2LB 2RA 0LA 1LB",
+            "1RB 3RA 3LA 0LA  1LB 2LA 0RB 2RA",
+            "1RB 3RA 3LA 0LA  1LB 2RB 2LA 1RA",
+            "1RB 0LC  0LC 1RA  0RA 1LD  1LC 0RA",
+            "1RB 0LC  1LA 0RD  0RB 1LC  0LA 1RD",
+            "1RB 0LC  1LB 1RA  0RA 1LD  1LC 0RA",
+            "1RB 0RB  0LC 0LD  1RA 1LC  0RA 1LD",
+            "1RB 1LA  0RC 0LD  1LD 1RC  0LA 0RB",
+            "1RB 1LA  1RC 0RC  0LA 0LD  0RB 1LD",
+        },
         "spinout": {
+            "1RB 0LB 2LA 1RA  1LB 2RA 3LA 3RB",
+            "1RB 1LA 0LA 0LB  2LB 2RB 3RB 1LA",
+            "1RB 1LA 3LB 2RA  2LB 2RA 3LA 0RB",
+            "1RB 2RA 3LA 0RB  2LB 3LA 1LB 2RB",
+            "1RB 2RA 3LB 1RA  0LB 1LA 0LA 3RA",
+            "1RB 2RA 3LB 2RA  0LB 2LA 3LA 0RA",
+            "1RB 2RB 0LA 0LB  2LB 2RB 3RB 1LA",
+            "1RB 2RB 0RB 2LB  1LB 2LA 3RB 1LA",
+            "1RB 2RB 1LA 2RA  2LB 3RB 3LB 1LA",
+            "1RB 2RB 3LA 1LA  2LB 2RA 0LB 0RA",
+            "1RB 2RB 3LA 2RA  2LB 1LA 1LB 3RB",
+            "1RB 3LA 1LA 2RB  1LB 2RA 3LB 0RB",
+            "1RB 3LA 1LB 0RB  2LB 2RA 3LA 1RA",
+            "1RB 3RA 3RB 0LA  2LB 1RA 2LA 0LB",
+            "1RB 3RB 1LA 2RB  1LB 2RA 3LA 0LB",
+            "1RB 3RB 1RA 0RA  2LB 2LA 1LA 3LB",
+            "1RB 1LC  1LB 1RA  0LC 0LD  0RA 0RD",
+            "1RB 1LC  1LC 1RA  0LC 0LD  0RA 0RD",
             "1RB 0LC 0RB  2LB 2RA 1LC  2RB ... 2LB",
             "1RB 0RC  1LC 1RA  0RC 1RD  1LE 0RB  1LB 0LD",
             "1RB ... ... ...  1RC 0LB 0LC ...  1LC 2RC 3LB 1RC",
@@ -4188,7 +4219,6 @@ NONHALTERS = (
     | RECURS
     | INFRUL
     | set(BACKWARD_STEPS['halt'])
-    | IRREGULAR
     | {prog for progs in FALSE_NEGATIVES.values() for prog in progs['halt']}
 )
 
@@ -4215,3 +4245,25 @@ NONSPINNERS = (
 assert not HALTERS & NONHALTERS
 assert not BLANKERS & NONBLANKERS
 assert not SPINNERS & NONSPINNERS
+
+NONZLOOPERS = HALTERS | SPINNERS | (RECURS - ZLOOPERS)
+NONTWOSTEPPERS = HALTERS | SPINNERS | (RECURS - TWOSTEPPERS)
+
+########################################
+
+def get_holdouts(path: str) -> set[str]:
+    holdouts: set[str] = set()
+
+    with open(f'test/data/holdouts/{path}.prog') as progs:
+        holdouts.update(prog.strip() for prog in progs)
+
+    return holdouts
+
+
+HALT_HOLDOUTS = get_holdouts('halt') | get_holdouts('5-2-0')
+BLANK_HOLDOUTS = get_holdouts('blank')
+SPINOUT_HOLDOUTS = get_holdouts('spinout')
+
+assert not HALTERS & HALT_HOLDOUTS - MAYBE_HALTERS
+assert not BLANKERS & BLANK_HOLDOUTS
+assert not SPINNERS & SPINOUT_HOLDOUTS
