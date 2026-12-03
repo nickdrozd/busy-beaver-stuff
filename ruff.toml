@@ -1,40 +1,42 @@
 target-version = "py314"
 line-length = 72
 
+preview = true
+
 [lint]
 select = ["ALL"]
 
-preview = true
-
 ignore = [
-    "COM812",   # missing trailing commas
-    "CPY001",   # copyright
-    "D",        # docstrings
-    "E",        # whitespace
-    "EM",       # exception strings
-    "ERA001",   # commented-out code
-    "N",        # naming
-    "PLR0904",  # too many public methods
-    "PLR2004",  # magic value comparison
-    "PLW1514",  # open encoding
-    "Q000",     # double quotes
-    "RUF018",   # assertion assignment
-    "RUF067",   # empty __init__
-    "S101",     # assertions
-    "SIM300",   # yoda comparison
-    "T201",     # print
-    "TRY003",   # exceptions
+    "D",
+    "E",
+    "N",
+    "EM",
+    "print",
+    "assert",
+    "yoda-conditions",
+    "commented-out-code",
+    "raise-vanilla-args",
+    "assignment-in-assert",
+    "unspecified-encoding",
+    "non-empty-init-module",
+    "magic-value-comparison",
+    "missing-trailing-comma",
+    "too-many-public-methods",
+    "bad-quotes-inline-string",
+    "missing-copyright-notice",
 ]
 
 [lint.per-file-ignores]
 "test/**" = [
-    "ANN",      # missing annotations
-    "FBT001",   # boolean positional arg
-    "FBT002",   # boolean default arg
-    "PLR0913",  # too many arguments
-    "PT009",    # unittest assertions
-    "PT027",    # unittest assert raise
-    "PTH123",   # Path.open
+    "ANN",
+    "builtin-open",
+    "too-many-arguments",
+    "pytest-unittest-assertion",
+    "pytest-unittest-raises-assertion",
+    "undefined-local-with-import-star",
+    "boolean-type-hint-positional-argument",
+    "undefined-local-with-import-star-usage",
+    "boolean-default-value-positional-argument",
 ]
 
 [lint.pylint]

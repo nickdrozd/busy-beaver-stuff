@@ -1,4 +1,3 @@
-# ruff:file-ignore[undefined-local-with-import-star-usage]
 import os
 import re
 from math import isclose, log10
@@ -10,7 +9,7 @@ from test.lin_rec import (
     StrictLinRecMachine,
     run_loose_linrec_machine,
 )
-from test.prog_data import *  # ruff:ignore[undefined-local-with-import-star]
+from test.prog_data import *
 from test.test_num import assert_num_counts, clear_caches
 from tm.machine import (
     Machine,
@@ -38,7 +37,6 @@ if TYPE_CHECKING:
     from typing import Any
 
     from test.lin_rec import Tapes
-    from tm.machine import Count
 
     BasicMachine = (
         Machine
@@ -46,13 +44,6 @@ if TYPE_CHECKING:
         | StrictLinRecMachine
         | LinRecSampler
     )
-
-RUN_SLOW = os.environ.get('RUN_SLOW')
-
-
-CTL_LIMIT = 3_200
-REASON_LIMIT = 1_000
-SEGMENT_LIMIT = 22
 
 ########################################
 
@@ -158,8 +149,6 @@ class TuringTest(TestCase):
 ########################################
 
 class Simple(TuringTest):
-    machine: MachineResult  # ty: ignore[incompatible-mutable-override]
-
     def run_bb(
             self,
             prog: str,
@@ -326,7 +315,7 @@ class Simple(TuringTest):
         )
 
 
-@skipUnless(RUN_SLOW, '')
+@skipUnless(os.environ.get('RUN_SLOW'), '')
 class SimpleSlow(Simple):
     @skip('')
     def test_halt(self):
@@ -340,7 +329,6 @@ class SimpleSlow(Simple):
 
 class Recur(TuringTest):
     prog: str
-    machine: Machine | StrictLinRecMachine | LinRecSampler  # ty: ignore[incompatible-mutable-override]
 
     def assert_spinout(self) -> None:
         self.assertIsNotNone(
@@ -879,7 +867,7 @@ class Prover(RunProver):
             self.assertIsNotNone(
                 self.machine.simple_termination)
 
-            result: Count = self.machine.marks
+            result = self.machine.marks
 
             if not isinstance(result, int):
                 self.assert_mult_rules()

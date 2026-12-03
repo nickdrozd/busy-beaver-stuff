@@ -1,6 +1,15 @@
 from unittest import TestCase
 
-from test.prog_data import GRAPHS, KERNEL, MODULAR, SPAGHETTI
+from test.prog_data import (
+    GRAPHS,
+    INFRUL,
+    KERNEL,
+    MODULAR,
+    QUASIHALT,
+    RECURS,
+    SPAGHETTI,
+    STRICT_CYCLE,
+)
 from tm.show import show_state
 from tools.graph import Graph
 
@@ -78,6 +87,19 @@ class TestGraph(TestCase):
             if len(self.graph.states) == 2:
                 self.assertTrue(
                     self.graph.is_simple)
+
+    def test_strict_cycle(self):
+        for prog in STRICT_CYCLE:
+            self.assertTrue(
+                Graph(prog).is_strict_cycle)
+
+        for prog in QUASIHALT:
+            self.assertFalse(
+                Graph(prog).is_strict_cycle)
+
+        for prog in (RECURS | INFRUL) - QUASIHALT:
+            if Graph(prog).is_strict_cycle:
+                self.assertIn(prog, STRICT_CYCLE)
 
     def test_spaghetti(self):
         for prog in SPAGHETTI:

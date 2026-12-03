@@ -1,8 +1,7 @@
-# ruff:file-ignore[undefined-local-with-import-star-usage]
 from typing import TYPE_CHECKING
 from unittest import TestCase
 
-from test.prog_data import *  # ruff:ignore[undefined-local-with-import-star]
+from test.prog_data import *
 from tm.rust_stuff import (
     bkw_cant_blank,
     bkw_cant_halt,
@@ -206,22 +205,6 @@ class Bkw(DeciderTest):
                     changed = True
 
         self.assertFalse(changed)
-
-########################################
-
-class Graph(DeciderTest):
-    def test_strict_cycle(self):
-        for prog in STRICT_CYCLE:
-            self.assertTrue(
-                GraphPy(prog).is_strict_cycle)
-
-        for prog in QUASIHALT:
-            self.assertFalse(
-                GraphPy(prog).is_strict_cycle)
-
-        for prog in (RECURS | INFRUL) - QUASIHALT:
-            if GraphPy(prog).is_strict_cycle:
-                self.assertIn(prog, STRICT_CYCLE)
 
 ########################################
 
