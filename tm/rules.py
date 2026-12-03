@@ -435,7 +435,7 @@ class OpSeqResult(Num):
     def __hash__(self) -> int:
         return id(self)
 
-    def digits(self) -> int:  # ruff:ignore[no-self-use]
+    def digits(self) -> int:  # ruff:ignore[unused-self]
         raise OverflowError  # no-cover
 
     @property

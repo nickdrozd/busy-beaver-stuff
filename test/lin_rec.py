@@ -388,6 +388,9 @@ class LinRecMachine:
     def __init__(self, prog: str):
         self.comp = tcompile(prog)
 
+    def simple_termination(self) -> int | None:
+        raise NotImplementedError
+
 
 class StrictLinRecMachine(LinRecMachine):
     history: BeepHistory

@@ -9,7 +9,7 @@ def format_sequence(prog: str) -> None:
 
     for partial, step, slot in instr_seq(prog):
         print(
-            "        \"{}\": ({:2d}, '{}'),".format(  # ruff:ignore[f-string]
+            "        \"{}\": ({:2d}, '{}'),".format(  # ruff:ignore[str-format]
                 partial,
                 step,
                 show_slot(slot),

@@ -1,8 +1,8 @@
-# ruff:file-ignore[boolean-type-hint-positional-argument]
+# ruff:file-ignore[boolean-annotated-positional-parameter]
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from tm.show import show_number
+from tm.num import show_number
 
 if TYPE_CHECKING:
     from tm.num import Count

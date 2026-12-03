@@ -8,13 +8,32 @@ from math import ceil, floor, log, log2, log10, sqrt
 from math import gcd as pgcd
 from typing import ClassVar, Final, Never, Self
 
-from tm.show import show_number
-
 MAX_LEAVES: Final[int] = 120
 
 ########################################
 
 type Count = int | Num
+
+########################################
+
+TRUNCATE_LIMIT: Final[int] = 10 ** 12
+
+def show_int(num: int) -> str:
+    if (abs_val := abs(num)) < TRUNCATE_LIMIT:
+        return str(num)
+
+    est = log10(abs_val)
+    sign = '-' if num < 0 else ''
+
+    return f'{sign}(~10^{est:.0f})'
+
+
+def show_number(num: Count) -> str:
+    return (
+        show_int(num)
+        if isinstance(num, int) else
+        str(num)
+    )
 
 ########################################
 
@@ -723,7 +742,7 @@ class Mul(Num):
                     if ro.l == l:
                         return lo + (self + ro)
 
-        elif isinstance(other, Exp):  # ruff:ignore[if-with-same-arms]
+        elif isinstance(other, Exp):  # ruff:ignore[if-with-identical-branches]
             return other + self
 
         elif isinstance(other, Div):
@@ -1380,7 +1399,7 @@ class Arrow(Num):
     def __hash__(self) -> int:
         return id(self)
 
-    def digits(self) -> int:  # ruff: ignore[no-self-use]
+    def digits(self) -> int:  # ruff: ignore[unused-self]
         raise OverflowError
 
     def __neg__(self) -> Count:

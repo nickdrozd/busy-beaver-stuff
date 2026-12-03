@@ -115,7 +115,7 @@ class TestNum(TestCase):
 
             self.assertEqual(
                 val,
-                eval(str(num)))  # ruff:ignore[suspicious-eval-usage]
+                eval(str(num)))  # ruff:ignore[eval]
 
         if rep is not None:
             self.assertEqual(rep, str(num))

@@ -96,7 +96,7 @@ def make_while(
         st: State,
         loop_in: Instr,
         rest_in: Instr,
-        mark: bool,  # ruff:ignore[boolean-type-hint-positional-argument]
+        mark: bool,  # ruff:ignore[boolean-annotated-positional-parameter]
 ) -> str:
     test = 'BLANK' if not mark else '!BLANK'
     loop = make_instruction(st, int(mark), loop_in, skip_trans = True)
