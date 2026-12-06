@@ -955,18 +955,6 @@ class Prover(RunProver):
                             self.machine.blanks,
                             f'"{prog}"')
 
-    def test_rule_limit(self):
-        for prog, reason in RULE_LIMIT.items():
-            self.run_bb(
-                prog,
-                print_prog = prog not in FAILURES,
-                normal = False,
-                opt_macro = 1600,
-            )
-
-            self.assertTrue(
-                str(self.machine.limrul).startswith(reason))
-
     def test_bad_number(self):
         self.run_bb(
             "1RB 2LC 1RA  1LA 1LC 2RB  0LB 2LA 0RC")

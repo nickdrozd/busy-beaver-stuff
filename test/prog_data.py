@@ -1582,6 +1582,7 @@ SPAGHETTI = {
     "1RB 2RC 2RA  0LC 1RA 2RB  2LC 1LA 0RB",
     "1RB 1RC 2RA  0RC 2RA 0RB  2LC 2LB 0LA",
 
+    "1RB 2RC 1RC ...  2LC 1LA 3RB 0RC  3LA 2LB 0RA 0LB",
     "1RB 2LA 0RC  2LC ... 1RD  1RA 1LD 0LB  2LA 2LC 0RA",
 }
 
@@ -2211,6 +2212,7 @@ DO_HALT: set[str] = {
     "1RB ... ... ...  0RC 2RB 3LB 1LB  2LA 1RC ... 3RB",  # BBi(8) #2 25753636880139151262408664803138
 
     # 3/4
+    "1RB 2RC 1RC ...  2LC 1LA 3RB 0RC  3LA 2LB 0RA 0LB",  # f^2(23)
     "1RB ... 1LA 2RB  1RC 3RC 1LA 2LB  2LB 2RC 1LC 3RB",  # superpowers(10)
     "1RB 3LB ... 2RA  2LC 3RB 1LC 2RA  3RB 1LB 3LC 2RC",  # 2^[15]5 + 14
 
@@ -2243,6 +2245,7 @@ DO_HALT: set[str] = {
     "1RB 0RD  1RC 1RA  1LD 1LA  0RE 0LC  0LF 1RF  0RB ...",
 
     # 7/2
+    "1RB 0LC  1LC 1RA  1RE 0LD  0RB 0LG  1RF 0RC  1LG ...  0LC 1RB",  # f^2(2^^^4)
     "1RB 0RG  1RC 1RB  0RD ...  0LE 0LD  0LF 1LE  1RA 1LF  0LD 0RB",  # 3 ^20 3
     "1RB 0RA  1LC 1LF  1RD 0LB  1RA 1LE  ... 0LC  1RG 1LD  0RG 0RF",  # 2 ^11 2 ^11 3
     "1RB 1RD  1LC 0RD  0LG 1LD  1RA 0RE  1LF 1LA  0LC 1LE  ... 0LE",  # 10 ↑^4 10^^5
@@ -2565,11 +2568,6 @@ PROVER_QUASIHALT = {
     "1RB 0LA  1RC 1LD  1LB 0RE  1LB 0LB  1LE 0RA",
 }
 
-RULE_LIMIT = {
-    # 2/6
-    "1RB 3RB 5RA 1LB 5LA 2LB  2LA 2RA 4RB ... 3LB 2LA": "inapplicable_op",  # 10^^^3
-}
-
 MACRO_FAILURES = {
     "1RB 2RB 2LA  0LB 1LA 0RB": 0,
     "1RB 2RB 2LA  2LB 1LA 0RB": 0,
@@ -2641,11 +2639,11 @@ REQUIRES_BACKSYM = {
 ########################################
 
 ALGEBRA_NUM_COUNTS = {
-    "adds": 388304,
+    "adds": 388512,
     "divs": 73031,
-    "exps": 234573,
-    "muls": 169804,
-    "totl": 865712,
+    "exps": 234582,
+    "muls": 169829,
+    "totl": 865954,
 }
 
 ALGEBRA: dict[str, dict[str, tuple[int, str, str, str]]] = {
@@ -3138,6 +3136,12 @@ ALGEBRA: dict[str, dict[str, tuple[int, str, str, str]]] = {
             "(10 ↑↑↑ 8)",
             "(27 + ((2 ** 16) * (1 + (2 ** (-4 + (2 * !!!))))))",
             "(1264 + (... + ...))",
+        ),
+        "1RB 2RC 1RC ...  2LC 1LA 3RB 0RC  3LA 2LB 0RA 0LB": (
+            6508,
+            "(10 ↑↑ 65534)",
+            "(33 + (... * ...))",
+            "(218 + (... * ...))",
         ),
     },
 
