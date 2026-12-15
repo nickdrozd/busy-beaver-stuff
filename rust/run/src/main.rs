@@ -45,59 +45,63 @@ fn get_goal(goal: u8) -> Option<Goal> {
 /**************************************/
 
 macro_rules! assert_visited {
-    ( $instrs:literal => [
+    ( $( $key:tt => $case:tt ),* $(,)? ) => {{
+        rayon::scope(|scope| {
+            $( assert_visited!(@run scope, $key => $case); )*
+        });
+    }};
+
+    (@run $scope:ident, $instrs:literal => [
         $steps:expr,
         $total:expr,
         [ $( $instr:literal => $visited:expr ),* $(,)? ],
         $(,)?
-    ] ) => {{
-        let (total, by_instr) =
-            Visited::<$instrs, $instrs>::run_instrs::<$instrs>(
-                $steps,
-                &Visited::new,
-            );
+    ]) => {{
+        $scope.spawn(move |_| {
+            let (total, by_instr) =
+                Visited::<$instrs, $instrs>::run_instrs::<$instrs>(
+                    $steps,
+                    &Visited::new,
+                );
 
-        assert_visited!(
-            @check
-            $instrs.to_string(),
-            total,
-            by_instr,
-            $total,
-            [ $( $instr => $visited ),* ]
-        );
+            assert_visited!(
+                @check
+                $instrs.to_string(),
+                total,
+                by_instr,
+                $total,
+                [ $( $instr => $visited ),* ]
+            );
+        });
     }};
 
-    ( $( ($states:literal, $colors:literal) => [
+    (@run $scope:ident, ($states:literal, $colors:literal) => [
         $( $goal:literal => [
             $steps:expr,
             $total:expr,
             [ $( $instr:literal => $visited:expr ),* $(,)? ],
             $(,)?
         ] ),* $(,)?
-    ] ),* $(,)? ) => {{
-        rayon::scope(|scope| {
-            $(
-                $(
-                    scope.spawn(move |_| {
-                        let (total, by_instr) =
-                            Visited::<$states, $colors>::run_params(
-                                get_goal($goal),
-                                $steps,
-                                &Visited::new,
-                            );
+    ]) => {{
+        $(
+            $scope.spawn(move |_| {
+                let (total, by_instr) =
+                    Visited::<$states, $colors>::run_params(
+                        get_goal($goal),
+                        $steps,
+                        &Visited::new,
+                    );
 
-                        assert_visited!(
-                            @check
-                            format!("(({}, {}), {})", $states, $colors, $goal),
-                            total,
-                            by_instr,
-                            $total,
-                            [ $( $instr => $visited ),* ]
-                        );
-                    });
-                )*
-            )*
-        });
+                assert_visited!(
+                    @check
+                    format!("(({}, {}), {})", $states, $colors, $goal),
+                    total,
+                    by_instr,
+                    $total,
+                    [ $( $instr => $visited ),* ]
+                );
+            });
+        )*
     }};
 
     (@check
@@ -436,8 +440,10 @@ fn test_pipeline_8() {
     ];
 }
 
-fn test_enum_8() {
-    println!("enum 8 instrs");
+/**************************************/
+
+fn test_enum() {
+    println!("enum");
 
     assert_visited![
         8 => [
@@ -457,41 +463,7 @@ fn test_enum_8() {
                 "2RC" => 874_688_702,
                 "2LC" => 1_186_196_583,
             ],
-        ]
-    ];
-}
-
-fn test_enum_9() {
-    println!("enum 9 instrs");
-
-    assert_visited![
-        9 => [
-            1000,
-            252_830_536_471,
-            [
-                "0LB" => 2_689_123_397,
-                "0LA" => 3_034_979_171,
-                "1LB" => 4_091_719_031,
-                "1LA" => 5_617_876_346,
-                "0RC" => 14_083_518_366,
-                "0LC" => 14_491_563_127,
-                "2LB" => 15_009_475_205,
-                "1RC" => 15_967_873_960,
-                "1LC" => 21_095_128_342,
-                "2LA" => 22_838_768_925,
-                "2RC" => 58_758_913_720,
-                "2LC" => 75_151_596_881,
-            ],
-        ]
-    ];
-}
-
-/**************************************/
-
-fn test_enum_p() {
-    println!("enum params");
-
-    assert_visited![
+        ],
         (5, 2) => [
             0 => [
                 700,
@@ -609,6 +581,31 @@ fn test_enum_p() {
                 ],
             ],
         ],
+    ];
+}
+
+fn test_enum_slow() {
+    println!("enum slow");
+
+    assert_visited![
+        9 => [
+            1000,
+            252_830_536_471,
+            [
+                "0LB" => 2_689_123_397,
+                "0LA" => 3_034_979_171,
+                "1LB" => 4_091_719_031,
+                "1LA" => 5_617_876_346,
+                "0RC" => 14_083_518_366,
+                "0LC" => 14_491_563_127,
+                "2LB" => 15_009_475_205,
+                "1RC" => 15_967_873_960,
+                "1LC" => 21_095_128_342,
+                "2LA" => 22_838_768_925,
+                "2RC" => 58_758_913_720,
+                "2LC" => 75_151_596_881,
+            ],
+        ],
         (6, 2) => [
             0 => [
                 TREE_LIM,
@@ -644,9 +641,9 @@ fn test_enum_p() {
 
 /**************************************/
 
-const FAST: &[fn()] = &[test_bkw, test_deciders, test_enum_8];
+const FAST: &[fn()] = &[test_bkw, test_deciders, test_enum];
 
-const SLOW: &[fn()] = &[test_enum_p, test_enum_9, test_pipeline_8];
+const SLOW: &[fn()] = &[test_enum_slow, test_pipeline_8];
 
 fn main() {
     FAST.par_iter().for_each(|f| f());
