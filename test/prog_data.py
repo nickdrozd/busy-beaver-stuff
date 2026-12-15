@@ -4264,9 +4264,9 @@ def get_holdouts(path: str) -> set[str]:
     return holdouts
 
 
-HALT_HOLDOUTS = get_holdouts('halt') | get_holdouts('5-2-0')
-BLANK_HOLDOUTS = get_holdouts('blank')
-SPINOUT_HOLDOUTS = get_holdouts('spinout')
+HALT_HOLDOUTS = get_holdouts('8-0') | get_holdouts('5-2-0')
+BLANK_HOLDOUTS = get_holdouts('8-2')
+SPINOUT_HOLDOUTS = get_holdouts('8-1')
 
 assert not HALTERS & HALT_HOLDOUTS - MAYBE_HALTERS
 assert not BLANKERS & BLANK_HOLDOUTS
