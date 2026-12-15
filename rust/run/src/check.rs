@@ -1,92 +1,86 @@
-use crate::holdouts::*;
-use std::collections::BTreeSet;
-use tm::Prog;
+use std::{collections::BTreeSet, fs, sync::LazyLock};
+
+use tm::{Goal, Prog};
+
+/**************************************/
+
+const LIN: usize = 5_000_000;
+const PROVER: usize = 100_000;
+const BACKWARD: usize = 10_000;
+const FAR: usize = 6;
 
 /**************************************/
 
 pub fn test_holdouts() {
-    println!("subsets");
-    test_subsets();
-
-    println!("champs");
     test_champs();
 
-    println!("file");
-    test_file();
+    test_decider("lin rec", |prog, _| {
+        prog.term_or_rec_fresh(LIN).is_settled()
+    });
 
-    println!("lin rec");
-    test_linrec();
+    test_decider("prover", |prog, _| prog.prover_settled(PROVER));
 
-    println!("prover");
-    test_prover();
+    test_decider("backward", backward);
 
-    println!("backward");
-    test_backward();
-
-    println!("far");
-    test_far();
+    test_decider("far", far);
 }
 
 /**************************************/
 
-const LIN_CHECK: usize = 5_000_000;
-
-fn check_linrec(
-    failures: &mut Vec<String>,
+fn check_programs(
     context: &str,
     progs: &[&str],
-) {
-    let mut settled = vec![];
+    check: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let refuted = progs.iter().copied().filter(|&prog| check(prog));
 
-    for &prog in progs {
-        if Prog::<8, 8>::from(prog)
-            .term_or_rec_fresh(LIN_CHECK)
-            .is_settled()
-        {
-            settled.push(prog.to_owned());
-        }
-    }
-
-    failures.extend(holdouts_match_errors(context, &[], &[], settled));
+    holdouts_match_errors(context, &[], &[], refuted)
 }
 
-fn test_linrec() {
+fn test_decider(
+    name: &str,
+    check: impl Fn(&mut Prog<8, 8>, Goal) -> bool,
+) {
+    println!("{name}");
+
     let mut failures = vec![];
 
-    check_linrec(&mut failures, "8-0 champs", _8_0_ch);
-    check_linrec(&mut failures, "8-0 holdouts", _8_0_ho.as_slice());
+    for set in HOLDOUTS {
+        let check =
+            |prog: &str| check(&mut Prog::<8, 8>::from(prog), set.goal);
 
-    check_linrec(&mut failures, "8-1 holdouts", _8_1_ho.as_slice());
+        let context = set.name;
+        println!("{context}");
 
-    check_linrec(&mut failures, "8-2 holdouts", _8_2_ho.as_slice());
-
-    check_linrec(&mut failures, "5-2-0 holdouts", _5_2_0_ho.as_slice());
-
-    assert_no_holdout_failures("lin rec", &failures);
-}
-
-fn check_holdout_decider(
-    failures: &mut Vec<String>,
-    context: &str,
-    progs: &[&str],
-    decider: impl Fn(&Prog<8, 8>) -> bool,
-) {
-    println!("{context}");
-
-    let mut refuted = vec![];
-
-    for &prog_str in progs {
-        let prog = Prog::<8, 8>::from(prog_str);
-
-        if decider(&prog) {
-            refuted.push(prog_str.to_owned());
-        }
+        failures.extend(check_programs(
+            context,
+            set.progs.as_slice(),
+            check,
+        ));
     }
 
-    failures.extend(holdouts_match_errors(context, &[], &[], refuted));
+    assert_no_holdout_failures(name, &failures);
+}
+
+fn backward(prog: &mut Prog<8, 8>, goal: Goal) -> bool {
+    match goal {
+        Goal::Halt => prog.bkw_cant_halt(BACKWARD).is_refuted(),
+        Goal::Spinout => prog.bkw_cant_spinout(BACKWARD).is_refuted(),
+        Goal::Blank => prog.bkw_cant_blank(BACKWARD).is_refuted(),
+    }
+}
+
+fn far(prog: &mut Prog<8, 8>, goal: Goal) -> bool {
+    match goal {
+        Goal::Halt => prog.far_cant_halt(FAR),
+        Goal::Spinout => prog.far_cant_spinout(FAR),
+        Goal::Blank => prog.far_cant_blank(FAR),
+    }
 }
 
 fn test_champs() {
+    println!("champs");
+
     assert!(
         Prog::<3, 3>::from("1RB 0LB 2LA  1LA 0RC 0LB  2RC 2RB 0LC")
             .run_prover(1000)
@@ -108,133 +102,26 @@ fn test_champs() {
         .run_prover(800_000)
         .is_spinout()
     );
-}
 
-const PROVER: usize = 100_000;
-
-fn test_prover() {
     let mut failures = vec![];
 
-    check_holdout_decider(
-        &mut failures,
-        "8-0 halt",
-        _8_0_ho.as_slice(),
-        |prog| prog.prover_settled(PROVER),
-    );
-    check_holdout_decider(
-        &mut failures,
-        "8-1 spinout",
-        _8_1_ho.as_slice(),
-        |prog| prog.prover_settled(PROVER),
-    );
-    check_holdout_decider(
-        &mut failures,
-        "8-2 blank",
-        _8_2_ho.as_slice(),
-        |prog| prog.prover_settled(PROVER),
-    );
-    check_holdout_decider(
-        &mut failures,
-        "5-2-0 halt",
-        _5_2_0_ho.as_slice(),
-        |prog| prog.prover_settled(PROVER),
-    );
+    for set in HOLDOUTS {
+        if set.champs.is_empty() {
+            continue;
+        }
 
-    assert_no_holdout_failures("prover", &failures);
-}
-
-fn test_backward() {
-    let mut failures = vec![];
-
-    check_holdout_decider(
-        &mut failures,
-        "8-0 halt",
-        _8_0_ho.as_slice(),
-        |prog| prog.bkw_cant_halt(2000).is_refuted(),
-    );
-    check_holdout_decider(
-        &mut failures,
-        "8-1 spinout",
-        _8_1_ho.as_slice(),
-        |prog| prog.bkw_cant_spinout(2000).is_refuted(),
-    );
-    check_holdout_decider(
-        &mut failures,
-        "8-2 blank",
-        _8_2_ho.as_slice(),
-        |prog| prog.bkw_cant_blank(2000).is_refuted(),
-    );
-    check_holdout_decider(
-        &mut failures,
-        "5-2-0 halt",
-        _5_2_0_ho.as_slice(),
-        |prog| prog.bkw_cant_halt(2000).is_refuted(),
-    );
-
-    assert_no_holdout_failures("backward", &failures);
-}
-
-fn test_far() {
-    let mut failures = vec![];
-
-    check_holdout_decider(
-        &mut failures,
-        "8-0 halt",
-        _8_0_ho.as_slice(),
-        |prog| prog.far_cant_halt(6),
-    );
-    check_holdout_decider(
-        &mut failures,
-        "8-1 spinout",
-        _8_1_ho.as_slice(),
-        |prog| prog.far_cant_spinout(6),
-    );
-    check_holdout_decider(
-        &mut failures,
-        "8-2 blank",
-        _8_2_ho.as_slice(),
-        |prog| prog.far_cant_blank(6),
-    );
-    check_holdout_decider(
-        &mut failures,
-        "5-2-0 halt",
-        _5_2_0_ho.as_slice(),
-        |prog| prog.far_cant_halt(6),
-    );
-
-    assert_no_holdout_failures("far", &failures);
-}
-
-/**************************************/
-
-fn holdout_subset_errors(
-    context: impl core::fmt::Display,
-    subset: &[&str],
-    superset: &[&str],
-) -> Vec<String> {
-    let subset = subset.iter().copied().collect::<BTreeSet<_>>();
-    let superset = superset.iter().copied().collect::<BTreeSet<_>>();
-    let missing = subset.difference(&superset).collect::<Vec<_>>();
-
-    if missing.is_empty() {
-        vec![]
-    } else {
-        vec![format!(
-            "{context}\nnot in general 8-instruction holdouts: {missing:#?}",
-        )]
+        failures.extend(check_programs(
+            &format!("{} champs", set.name),
+            set.champs,
+            |prog| {
+                Prog::<8, 8>::from(prog)
+                    .term_or_rec_fresh(LIN)
+                    .is_settled()
+            },
+        ));
     }
-}
 
-fn test_subsets() {
-    let mut failures = vec![];
-
-    failures.extend(holdout_subset_errors(
-        "2-4-1 spinout holdouts",
-        _2_4_1_ho,
-        _8_1_ho.as_slice(),
-    ));
-
-    assert_no_holdout_failures("subsets", &failures);
+    assert_no_holdout_failures("champs lin rec", &failures);
 }
 
 /**************************************/
@@ -394,41 +281,63 @@ pub fn assert_holdouts_match<T>(
 
 /**************************************/
 
-use rayon::prelude::*;
-use std::{
-    fs::File,
-    io::{self, BufRead as _, BufReader},
-};
+fn load_holdouts(name: &str) -> Vec<&'static str> {
+    let path = format!(
+        "{}/../../test/data/holdouts/{name}.prog",
+        env!("CARGO_MANIFEST_DIR"),
+    );
+    let contents = fs::read_to_string(&path).unwrap();
+    let contents: &'static str = Box::leak(contents.into_boxed_str());
 
-fn run_from_file(path: &str, steps: usize) -> io::Result<()> {
-    println!("running {path}");
-
-    let file = File::open(path)?;
-    let reader = BufReader::new(file);
-
-    reader.lines().par_bridge().try_for_each(|line| {
-        let line = line?;
-        let line = line.as_str();
-
-        // println!(
-        //     "thread {:?}: {line}",
-        //     rayon::current_thread_index().unwrap(),
-        // );
-
-        let prog = Prog::<8, 8>::from(line);
-
-        prog.prover_settled(steps);
-
-        Ok(())
-    })
+    contents.lines().filter(|line| !line.is_empty()).collect()
 }
 
-fn test_file() {
-    let files = ["halt", "blank", "spinout", "5-2-0"];
+struct Holdout {
+    name: &'static str,
+    goal: Goal,
+    champs: &'static [&'static str],
+    progs: &'static LazyLock<Vec<&'static str>>,
+}
 
-    for file in files {
-        let filename = format!("test/data/holdouts/{file}.prog");
+macro_rules! holdouts {
+    ($(
+        ($champs:expr, $holdouts:ident, $combined:ident,
+         $file:literal, $goal:ident)
+    ),+ $(,)?) => {
+        $(
+            pub static $holdouts: LazyLock<Vec<&'static str>> =
+                LazyLock::new(|| load_holdouts($file));
 
-        run_from_file(&filename, 1_000).unwrap();
-    }
+            pub static $combined: (&[&str], &LazyLock<Vec<&'static str>>) =
+                ($champs, &$holdouts);
+        )+
+
+        static HOLDOUTS: &[Holdout] = &[
+            $(Holdout {
+                name: $file,
+                goal: Goal::$goal,
+                champs: $champs,
+                progs: &$holdouts,
+            }),+
+        ];
+    };
+}
+
+/**************************************/
+
+const _8_0_ch: &[&str] = &[
+    "1RB 0LA 1LA  2RC 1RC ...  2LC 1RA 0RC",
+    "1RB 2RC 1LA  2LA 1RB ...  2RB 2RA 1LC",
+    "1RB ... ... ...  0RC 2LB 3LB 1RB  1LA ... 2RB 3RC",
+    "1RB ... ... ...  0RC 2RB 3LB 1LB  2LA 1RC ... 3RB",
+    "1RB 1LA ... ...  1RC 3LB 1RB ...  2LA 2LC ... 0LC",
+    "1RB 1RA ...  2RC ... ...  2LD 2RD ...  2RA 2RC 1LD",
+    "1RB ... ... ...  2RC ... ... ...  3LC 1RD 0RC 2LC  ... ... 2RD 3RC",
+];
+
+holdouts! {
+    (_8_0_ch, _8_0_ho, _8_0_, "8-0", Halt),
+    (&[], _8_1_ho, _8_1_, "8-1", Spinout),
+    (&[], _8_2_ho, _8_2_, "8-2", Blank),
+    (&[], _5_2_0_ho, _5_2_0_, "5-2-0", Halt),
 }

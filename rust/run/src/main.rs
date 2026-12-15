@@ -11,12 +11,10 @@ use tm::{Goal, Instr, Prog, Steps, instrs::Parse as _};
 
 pub mod check;
 pub mod harvesters;
-pub mod holdouts;
 pub mod tree;
 
-use check::{assert_holdouts_match, test_holdouts};
+use check::*;
 use harvesters::{Collector, HoldoutVisited, MultiCollector, Visited};
-use holdouts::*;
 use tree::{Harvester as _, PassConfig};
 
 /**************************************/
