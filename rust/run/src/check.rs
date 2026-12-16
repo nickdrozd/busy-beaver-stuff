@@ -103,6 +103,14 @@ fn test_champs() {
         .is_spinout()
     );
 
+    assert!(
+        Prog::<5, 2>::from(
+            "1RB 1LC  1RC 1RB  1RD 0LE  1LA 1LD  ... 0LA",
+        )
+        .run_prover(700)
+        .is_undefined()
+    );
+
     let mut failures = vec![];
 
     for set in HOLDOUTS {
