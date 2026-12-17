@@ -6,7 +6,9 @@ use crate::{
     Prog, Slot, State, Steps,
     config::Config,
     rules::{ApplyRule, Rule, make_rule},
-    tape::{DynamicTape, EnumTape, GetSig, MinSig, Signature, TapeOps},
+    tape::{
+        DynamicTape, EnumTape, GetSig as _, MinSig, Signature, TapeOps,
+    },
 };
 
 /**************************************/
@@ -22,7 +24,6 @@ use ProverResult::*;
 pub struct Prover {
     rules: Dict<Slot, Vec<(MinSig, Rule)>>,
     configs: Dict<Signature, PastConfigs>,
-    attempts: usize,
 }
 
 impl Prover {
@@ -30,7 +31,6 @@ impl Prover {
         Self {
             rules: Dict::new(),
             configs: Dict::new(),
-            attempts: 0,
         }
     }
 
@@ -38,34 +38,24 @@ impl Prover {
         self.configs.len()
     }
 
-    fn get_rule_for<T: GetSig>(
+    fn get_rule_for<T: ApplyRule + TapeOps>(
         &self,
         state: State,
         tape: &T,
-        sig: Option<&Signature>,
     ) -> Option<&Rule> {
-        let rules = self.rules.get(&(state, tape.scan()))?;
-
-        let owned_sig;
-        #[expect(clippy::option_if_let_else)]
-        let sig = if let Some(sig) = sig {
-            sig
-        } else {
-            owned_sig = tape.signature();
-            &owned_sig
-        };
-
-        rules
+        // set_rule includes every changed index in the guard.
+        self.rules
+            .get(&(state, tape.scan()))?
             .iter()
-            .find(|(min_sig, rule)| {
-                sig.matches(min_sig)
-                    && rule.0.keys().all(|&(side, pos)| {
-                        let len = if side {
-                            sig.rspan.len()
-                        } else {
-                            sig.lspan.len()
-                        };
-                        pos < len
+            .find(|(min, rule)| {
+                tape.matches_min(min)
+                    && rule.0.iter().all(|(pos, op)| match op {
+                        crate::rules::Op::Plus(d)
+                            if d.sign() == num_bigint::Sign::Minus =>
+                        {
+                            tape.get_count(pos) > d.magnitude()
+                        },
+                        _ => true,
                     })
             })
             .map(|(_, rule)| rule)
@@ -82,7 +72,7 @@ impl Prover {
         T: ApplyRule + TapeOps,
     {
         for _ in 0..steps {
-            if let Some(rule) = self.get_rule_for(state, tape, None)
+            if let Some(rule) = self.get_rule_for(state, tape)
                 && tape.apply_rule(rule).is_some()
             {
                 tape.normalize_after_rule();
@@ -111,8 +101,7 @@ impl Prover {
         // which the candidate signature and rule were observed. Rebalancing
         // here would change block indices while `sig` and `rule` still refer
         // to the live tape's original coordinates.
-        let replay_tape = config.tape.clone();
-        let mut enum_tape = EnumTape::from(&replay_tape);
+        let mut enum_tape = EnumTape::from(&config.tape);
 
         let _ = self.run_simulator(
             steps,
@@ -150,36 +139,36 @@ impl Prover {
         config: &Config<DynamicTape>,
         prog: &Prog<s, c>,
     ) -> Option<ProverResult> {
-        let sig = config.tape.signature();
-
         if let Some(rule) =
-            self.get_rule_for(config.state, &config.tape, Some(&sig))
+            self.get_rule_for(config.state, &config.tape)
         {
             return Some(Got(rule.clone()));
         }
 
+        let sig = config.tape.signature();
         let config_limit =
             self.config_count() > 100_000 || config.tape.blocks() > 350;
 
-        let deltas = match self.configs.entry(sig.clone()) {
-            Entry::Vacant(entry) => {
-                if config_limit {
-                    return Some(ConfigLimit);
-                }
-
-                entry.insert(PastConfigs::new(config.state, cycle));
-                return None;
-            },
-            Entry::Occupied(mut entry) => {
-                if self.attempts > 400 {
-                    return None;
-                }
-
-                entry.get_mut().next_deltas(config.state, cycle)?
-            },
+        let deltas = if let Some(history) = self.configs.get_mut(&sig) {
+            history.next_deltas(config.state, cycle)?
+        } else {
+            if config_limit {
+                return Some(ConfigLimit);
+            }
+            self.configs
+                .insert(sig, PastConfigs::new(config.state, cycle));
+            return None;
         };
 
-        let rule = self.prove_rule(deltas, config, &sig, prog)?;
+        let Some(rule) = self.prove_rule(deltas, config, &sig, prog)
+        else {
+            self.configs
+                .get_mut(&sig)?
+                .configs
+                .get_mut(&config.state)?
+                .failed();
+            return None;
+        };
 
         if rule.is_infinite() {
             return Some(InfiniteRule);
@@ -192,8 +181,6 @@ impl Prover {
             return None;
         }
 
-        self.attempts = 0;
-
         self.configs.get_mut(&sig)?.delete_configs(config.state);
 
         self.set_rule(&rule, deltas.0, config, &sig, prog);
@@ -202,86 +189,80 @@ impl Prover {
     }
 
     fn prove_rule<const s: usize, const c: usize>(
-        &mut self,
+        &self,
         deltas: (Steps, Steps, Steps),
         config: &Config<DynamicTape>,
         sig: &Signature,
         prog: &Prog<s, c>,
     ) -> Option<Rule> {
-        self.attempts += 1;
-
         // Replay from the live tape representation without rebalancing.
         // The initial counts, candidate signature, replay counts, and
         // generated rule must all use the same block coordinates.
         let mut tape = config.tape.clone();
-        let mut counts = Vec::with_capacity(3);
-
-        #[expect(clippy::tuple_array_conversions)]
-        for delta in [deltas.0, deltas.1, deltas.2] {
+        let mut replay = |delta| {
             if self.run_simulator(delta, config.state, &mut tape, prog)
                 != Some(config.state)
                 || !tape.sig_compatible(sig)
             {
                 return None;
             }
-
-            counts.push(tape.counts());
-        }
-
-        make_rule(
-            &config.tape.counts(),
-            &counts[0],
-            &counts[1],
-            &counts[2],
-        )
+            Some(tape.counts())
+        };
+        let first = replay(deltas.0)?;
+        let second = replay(deltas.1)?;
+        let third = replay(deltas.2)?;
+        make_rule(&config.tape.counts(), &first, &second, &third)
     }
 }
 
 /**************************************/
 
-type CycleDiff = i32;
+type CycleDiff = i128;
 
 const PAST_CONFIG_LIMIT: usize = 5;
 
 struct PastConfig {
-    cycles: Vec<Steps>,
+    cycles: [Steps; PAST_CONFIG_LIMIT],
+    len: usize,
+    failures: u8,
+    cooldown: u8,
 }
 
 impl PastConfig {
-    fn new(cycle: Steps) -> Self {
-        let mut cycles = Vec::with_capacity(PAST_CONFIG_LIMIT);
-        cycles.push(cycle);
-
-        Self { cycles }
+    const fn new(cycle: Steps) -> Self {
+        Self {
+            cycles: [cycle; PAST_CONFIG_LIMIT],
+            len: 1,
+            failures: 0,
+            cooldown: 0,
+        }
     }
 
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_possible_wrap,
-        clippy::cast_sign_loss,
-        clippy::many_single_char_names
-    )]
+    fn failed(&mut self) {
+        self.cooldown = 1 << self.failures;
+        self.failures = (self.failures + 1).min(4);
+    }
+
+    #[expect(clippy::many_single_char_names)]
     fn next_deltas(
         &mut self,
         cycle: Steps,
     ) -> Option<(Steps, Steps, Steps)> {
-        self.cycles.push(cycle);
-
-        if self.cycles.len() < PAST_CONFIG_LIMIT {
+        if self.len == PAST_CONFIG_LIMIT {
+            self.cycles.rotate_left(1);
+        } else {
+            self.len += 1;
+        }
+        self.cycles[self.len - 1] = cycle;
+        if self.cooldown > 0 {
+            self.cooldown -= 1;
+            return None;
+        }
+        if self.len < PAST_CONFIG_LIMIT {
             return None;
         }
 
-        let [e, d, c, b, a] = self.cycles[..] else {
-            unreachable!();
-        };
-
-        self.cycles.remove(0);
-
-        let a = a as CycleDiff;
-        let b = b as CycleDiff;
-        let c = c as CycleDiff;
-        let d = d as CycleDiff;
-        let e = e as CycleDiff;
+        let [e, d, c, b, a] = self.cycles.map(|n| n as CycleDiff);
 
         for i in 1..=4 {
             let p1 = a - (b * i);
@@ -302,14 +283,14 @@ impl PastConfig {
             let nxt2 = nxt1 * i + p1 + 2 * diff;
             let nxt3 = nxt2 * i + p1 + 3 * diff;
 
-            if a > nxt1 || nxt1 > nxt2 || nxt2 > nxt3 {
+            if a >= nxt1 || nxt1 >= nxt2 || nxt2 >= nxt3 {
                 return None;
             }
 
             return Some((
-                (nxt1 - a) as Steps,
-                (nxt2 - nxt1) as Steps,
-                (nxt3 - nxt2) as Steps,
+                Steps::try_from(nxt1 - a).ok()?,
+                Steps::try_from(nxt2 - nxt1).ok()?,
+                Steps::try_from(nxt3 - nxt2).ok()?,
             ));
         }
 
@@ -333,10 +314,15 @@ impl PastConfigs {
         state: State,
         cycle: Steps,
     ) -> Option<(Steps, Steps, Steps)> {
-        self.configs
-            .entry(state)
-            .or_insert_with(|| PastConfig::new(cycle))
-            .next_deltas(cycle)
+        match self.configs.entry(state) {
+            Entry::Vacant(entry) => {
+                entry.insert(PastConfig::new(cycle));
+                None
+            },
+            Entry::Occupied(mut entry) => {
+                entry.get_mut().next_deltas(cycle)
+            },
+        }
     }
 
     pub fn delete_configs(&mut self, state: State) {

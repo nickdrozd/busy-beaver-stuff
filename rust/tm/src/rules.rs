@@ -1,10 +1,8 @@
-use std::collections::{BTreeMap as Dict, BTreeSet as Set};
+use std::collections::BTreeMap as Dict;
 
 use num_bigint::BigInt;
 use num_integer::Integer as _;
-use num_traits::{
-    CheckedMul as _, One as _, Signed as _, ToPrimitive as _, Zero as _,
-};
+use num_traits::{One as _, Signed as _, ToPrimitive as _, Zero as _};
 
 use crate::tape::{AlgCount as Count, Index, IndexTape};
 
@@ -15,7 +13,7 @@ pub type Diff = BigInt;
 #[derive(Clone, Debug)]
 pub enum Op {
     Plus(Diff),
-    Mult((Count, Count)),
+    Mult((Count, Diff)),
 }
 
 /**************************************/
@@ -39,83 +37,44 @@ impl Rule {
     }
 
     pub fn has_two_values_same(&self) -> bool {
-        self.0.len() == 2
-            && self
-                .0
-                .values()
-                .filter_map(|diff| match diff {
-                    Plus(diff) => Some(diff.abs()),
-                    Mult(_) => None,
-                })
-                .collect::<Set<Diff>>()
-                .len()
-                == 1
+        let mut values = self.0.values();
+        matches!((values.next(), values.next(), values.next()),
+            (Some(Plus(a)), Some(Plus(b)), None) if a.magnitude() == b.magnitude())
     }
 }
 
 /**************************************/
 
-enum DiffResult {
-    Got(Op),
-    Unknown,
-}
-
-use DiffResult::*;
 use Op::*;
 
 fn calculate_diff(
-    a: Count,
-    b: Count,
-    c: Count,
-    d: Count,
-) -> Option<DiffResult> {
-    if a == b && b == c && c == d {
+    a: &Count,
+    b: &Count,
+    c: &Count,
+    d: &Count,
+) -> Option<Op> {
+    let first = Diff::from(b.clone()) - Diff::from(a.clone());
+    let second = Diff::from(c.clone()) - Diff::from(b.clone());
+    if first == second {
+        return (Diff::from(d.clone()) - Diff::from(c.clone())
+            == first)
+            .then_some(Plus(first));
+    }
+
+    // Only increasing affine sequences can be treated as unbounded
+    // growth. A decreasing affine sequence needs its own stopping bound.
+    if !first.is_positive() || second <= first {
         return None;
     }
-
-    let (a, b, c, d): (Diff, Diff, Diff, Diff) =
-        (a.into(), b.into(), c.into(), d.into());
-
-    let Some(diff_1) = b.checked_sub(&a) else {
-        return Some(Unknown);
-    };
-
-    let Some(diff_2) = c.checked_sub(&b) else {
-        return Some(Unknown);
-    };
-
-    if diff_1 == diff_2
-        && diff_2 == {
-            let Some(diff_3) = d.checked_sub(&c) else {
-                return Some(Unknown);
-            };
-            diff_3
-        }
+    let (mul, rem) = second.div_rem(&first);
+    if !rem.is_zero()
+        || Diff::from(d.clone()) - Diff::from(c.clone())
+            != &mul * second
     {
-        return Some(Got(Plus(diff_1)));
+        return None;
     }
-
-    if a.is_zero() || b.is_zero() {
-        return Some(Unknown);
-    }
-
-    let divmod1 = b.div_rem(&a);
-    let divmod2 = c.div_rem(&b);
-
-    if divmod1 == divmod2 && divmod2 == d.div_rem(&c) {
-        let (mul, add) = divmod1;
-
-        assert!(mul.is_positive());
-        assert!(!add.is_negative());
-
-        #[expect(clippy::unwrap_in_result)]
-        let (mul, add) =
-            (mul.to_biguint().unwrap(), add.to_biguint().unwrap());
-
-        return Some(Got(Mult((mul, add))));
-    }
-
-    Some(Unknown)
+    let add = Diff::from(b.clone()) - &mul * Diff::from(a.clone());
+    Some(Mult((mul.to_biguint()?, add)))
 }
 
 type Counts = (Vec<Count>, Vec<Count>);
@@ -126,41 +85,26 @@ pub fn make_rule(
     (l3, r3): &Counts,
     (l4, r4): &Counts,
 ) -> Option<Rule> {
-    let countses: Vec<Vec<_>> = vec![
-        l1.iter()
-            .zip(l2.iter())
-            .zip(l3.iter())
-            .zip(l4.iter())
-            .map(|(((a, b), c), d)| {
-                (a.clone(), b.clone(), c.clone(), d.clone())
-            })
-            .collect(),
-        r1.iter()
-            .zip(r2.iter())
-            .zip(r3.iter())
-            .zip(r4.iter())
-            .map(|(((a, b), c), d)| {
-                (a.clone(), b.clone(), c.clone(), d.clone())
-            })
-            .collect(),
-    ];
-
     let mut rule = Rule::new();
-
-    for (s, spans) in countses.into_iter().enumerate() {
-        for (i, (a, b, c, d)) in spans.into_iter().enumerate() {
-            let Some(diff) = calculate_diff(a, b, c, d) else {
+    for (side, a, b, c, d) in
+        [(false, l1, l2, l3, l4), (true, r1, r2, r3, r4)]
+    {
+        if a.len() != b.len()
+            || a.len() != c.len()
+            || a.len() != d.len()
+        {
+            return None;
+        }
+        for (i, x) in a.iter().enumerate() {
+            if x == &b[i] && x == &c[i] && x == &d[i] {
                 continue;
-            };
-
-            let Got(op) = diff else {
-                return None;
-            };
-
-            rule.0.insert((s == 1, i), op);
+            }
+            rule.0.insert(
+                (side, i),
+                calculate_diff(x, &b[i], &c[i], &d[i])?,
+            );
         }
     }
-
     Some(rule)
 }
 
@@ -170,22 +114,28 @@ pub trait ApplyRule: IndexTape<Count> {
     fn apply_rule(&mut self, rule: &Rule) -> Option<Count> {
         let (times, min_pos, min_res) = self.count_apps(rule)?;
 
-        for (pos, diff) in &rule.0 {
-            let result = match diff {
-                Mult((mul, add)) => {
-                    apply_mult(self.get_count(pos), &times, mul, add)?
-                },
-                Plus(plus) => {
-                    if *pos == min_pos {
-                        assert!(plus.is_negative());
-                        min_res.clone()
-                    } else {
-                        apply_plus(self.get_count(pos), &times, plus)?
-                    }
-                },
-            };
-
-            self.set_count(pos, result);
+        // Stage fallible affine updates before modifying any counts.
+        let mut updates = Vec::new();
+        for (pos, op) in &rule.0 {
+            if let Mult((mul, add)) = op {
+                updates.push((
+                    *pos,
+                    apply_mult(self.get_count(pos), &times, mul, add)?,
+                ));
+            }
+        }
+        for (pos, op) in &rule.0 {
+            if let Plus(diff) = op {
+                let result = if *pos == min_pos {
+                    min_res.clone()
+                } else {
+                    apply_plus(self.get_count(pos), &times, diff)
+                };
+                self.set_count(pos, result);
+            }
+        }
+        for (pos, result) in updates {
+            self.set_count(&pos, result);
         }
 
         Some(times)
@@ -204,16 +154,16 @@ pub trait ApplyRule: IndexTape<Count> {
             }
 
             let count = self.get_count(pos);
-            let absdiff = diff.abs().to_biguint()?;
+            let absdiff = diff.magnitude();
 
-            if absdiff >= *count {
+            if absdiff >= count {
                 return None;
             }
 
-            let (div, rem) = count.div_rem(&absdiff);
+            let (div, rem) = count.div_rem(absdiff);
 
             let (times, min_res) = if rem.is_zero() {
-                (div - Count::one(), absdiff)
+                (div - Count::one(), absdiff.clone())
             } else {
                 assert!(Count::zero() < rem);
                 (div, rem)
@@ -232,32 +182,34 @@ impl<T: IndexTape<Count>> ApplyRule for T {}
 
 /**************************************/
 
-fn apply_plus(
-    count: &Count,
-    times: &Count,
-    diff: &Diff,
-) -> Option<Count> {
-    let mult = diff.abs().to_biguint()?.checked_mul(times)?;
-
-    Some(if diff.is_negative() {
+fn apply_plus(count: &Count, times: &Count, diff: &Diff) -> Count {
+    let mult = diff.magnitude() * times;
+    if diff.is_negative() {
         count - mult
     } else {
         count + mult
-    })
+    }
 }
 
 fn apply_mult(
     count: &Count,
     times: &Count,
     mul: &Count,
-    add: &Count,
+    add: &Diff,
 ) -> Option<Count> {
-    let term = mul.pow(times.to_u32()?);
-
-    Some(
-        (count * &term)
-            + (add
-                * (Count::one()
-                    + ((&term - mul) / (mul - Count::one())))),
-    )
+    if mul <= &Count::one() {
+        return None;
+    }
+    let factor = mul - Count::one();
+    let mut growth = count * &factor;
+    if add.is_negative() {
+        if &growth <= add.magnitude() {
+            return None;
+        }
+        growth -= add.magnitude();
+    } else {
+        growth += add.magnitude();
+    }
+    let series = (mul.pow(times.to_u32()?) - Count::one()) / factor;
+    Some(count + growth * series)
 }

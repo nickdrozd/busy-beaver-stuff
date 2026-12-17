@@ -1076,11 +1076,23 @@ impl WordSpan {
         &self,
         outward_index: usize,
     ) -> Option<(Vec<Color>, usize, usize)> {
+        let near = self.index(outward_index);
+        if !near.homogeneous()
+            || near.count.to_usize().is_none_or(|n| n >= MAX_PATTERN)
+        {
+            return None;
+        }
         let mut cells = [0; REBALANCE_WINDOW];
         let size = self.prefix_cells(outward_index, &mut cells);
-        let mut best: Option<(usize, usize, usize)> = None;
+        // Keep the old ranking to preserve block coordinates. A width-one
+        // winner already exists as a single run, so never rebuild it.
+        let first =
+            cells[..size].iter().position(|&c| c != cells[0])?;
+        let mut best = (1, first, first);
 
-        for width in 1..=MAX_PATTERN.min(size / 2) {
+        for width in
+            first + 1..=MAX_PATTERN.min(size / MIN_PATTERN_REPEATS)
+        {
             let word = &cells[..width];
             let mut copies = 1;
 
@@ -1095,25 +1107,13 @@ impl WordSpan {
             }
 
             let covered = width * copies;
-            let replace = best.is_none_or(
-                |(best_width, best_copies, best_covered)| {
-                    copies > best_copies
-                        || (copies == best_copies
-                            && covered > best_covered)
-                        || (copies == best_copies
-                            && covered == best_covered
-                            && width < best_width)
-                },
-            );
-
-            if replace {
-                best = Some((width, copies, covered));
+            if (copies, covered) > (best.1, best.2) {
+                best = (width, copies, covered);
             }
         }
 
-        best.map(|(width, copies, covered)| {
-            (cells[..width].to_vec(), copies, covered)
-        })
+        let (width, copies, covered) = best;
+        (width > 1).then(|| (cells[..width].to_vec(), copies, covered))
     }
 
     fn consume_prefix_at(
@@ -1371,6 +1371,10 @@ impl Signature {
 
 pub trait GetSig: Scan {
     fn signature(&self) -> Signature;
+
+    fn matches_min(&self, min: &MinSig) -> bool {
+        self.signature().matches(min)
+    }
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -1494,6 +1498,27 @@ impl Init for DynamicTape {
 }
 
 impl GetSig for DynamicTape {
+    fn matches_min(&self, (sig, (lex, rex)): &MinSig) -> bool {
+        fn matches(
+            span: &WordSpan,
+            expected: &[ColorCount],
+            exact: bool,
+        ) -> bool {
+            (if exact {
+                span.len() == expected.len()
+            } else {
+                span.len() >= expected.len()
+            }) && span.iter().zip(expected).all(|(block, entry)| {
+                block.is_single()
+                    == matches!(entry, ColorCount::Just(_))
+                    && block.word.as_ref() == entry.word()
+            })
+        }
+        self.scan == sig.scan
+            && matches(&self.lspan, &sig.lspan, *lex)
+            && matches(&self.rspan, &sig.rspan, *rex)
+    }
+
     fn signature(&self) -> Signature {
         Signature {
             scan: self.scan,
@@ -1641,6 +1666,30 @@ impl Scan for EnumTape {
 }
 
 impl GetSig for EnumTape {
+    fn matches_min(&self, min: &MinSig) -> bool {
+        if !self.tape.matches_min(min) {
+            return false;
+        }
+        // A nested rule may inspect blocks it leaves unchanged.
+        let (sig, (lex, rex)) = min;
+        for block in self
+            .tape
+            .lspan
+            .iter()
+            .take(sig.lspan.len())
+            .chain(self.tape.rspan.iter().take(sig.rspan.len()))
+        {
+            self.check_offsets(block);
+        }
+        if *lex {
+            self.touch_edge(false);
+        }
+        if *rex {
+            self.touch_edge(true);
+        }
+        true
+    }
+
     fn signature(&self) -> Signature {
         self.tape.signature()
     }
@@ -1851,10 +1900,7 @@ macro_rules! plus {
 macro_rules! mult {
     ($mul:literal, $add:literal) => {
         #[expect(trivial_numeric_casts)]
-        Op::Mult((
-            AlgCount::from($mul as u8),
-            AlgCount::from($add as u8),
-        ))
+        Op::Mult((AlgCount::from($mul as u8), Diff::from($add)))
     };
 }
 
