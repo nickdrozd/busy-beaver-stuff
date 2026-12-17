@@ -2,6 +2,7 @@ from typing import TYPE_CHECKING
 from unittest import TestCase
 
 import tm.rust_stuff as rust
+from test.instr_9 import HOLDOUTS_9
 from test.prog_data import *
 
 if TYPE_CHECKING:
@@ -89,10 +90,11 @@ class DeciderTest(TestCase):
 
             print(goal)
 
-            solved = {
-                prog for prog in progs
-                if self.refutes(goal, prog)
-            }
+            solved = set()
+
+            for prog in progs:
+                if self.refutes(goal, prog):
+                    solved.add(prog)
 
             with self.subTest(goal = goal):
                 if solved:
@@ -122,6 +124,9 @@ class Bkw(DeciderTest):
                     changed = True
 
         self.assertFalse(changed)
+
+    def test_9_instr(self):
+        self.assert_unsolved(HOLDOUTS_9)
 
 ########################################
 
