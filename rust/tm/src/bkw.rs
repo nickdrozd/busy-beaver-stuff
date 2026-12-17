@@ -6,7 +6,6 @@ use core::{
 };
 
 use ahash::{AHashMap as Dict, AHashSet as Set, AHasher};
-use std::sync::Arc;
 
 use crate::{
     Color, Instr, Prog, Shift, Slot, State, Steps,
@@ -2322,55 +2321,25 @@ fn side_word_requirement(span: &Span) -> SideWordPrefix {
         true
     };
 
-    for block in span.span.iter() {
-        match block {
-            Block::Run { color, count } => {
-                let minimum = usize::from(count.minimum());
-                let start = skip.min(minimum);
-                skip -= start;
-                for _ in start..minimum {
-                    if !append(&mut cells, &mut len, *color) {
-                        return SideWordPrefix::from_literal(
-                            cells,
-                            len,
-                            SideWordTail::Unknown,
-                        );
-                    }
-                }
-                if count.is_indef() {
-                    return SideWordPrefix::from_literal(
-                        cells,
-                        len,
-                        SideWordTail::Unknown,
-                    );
-                }
-            },
-            Block::Word { word, count } => {
-                let width = word.len();
-                let minimum = count.minimum().saturating_mul(width);
-                let start = skip.min(minimum);
-                skip -= start;
-                for offset in start..minimum {
-                    if !append(
-                        &mut cells,
-                        &mut len,
-                        word[offset % width],
-                    ) {
-                        return SideWordPrefix::from_literal(
-                            cells,
-                            len,
-                            SideWordTail::Unknown,
-                        );
-                    }
-                }
-                if count.is_indef() {
-                    return SideWordPrefix::from_literal(
-                        cells,
-                        len,
-                        SideWordTail::Unknown,
-                    );
-                }
-            },
+    for Block { color, count } in span.span.iter() {
+        let minimum = usize::from(count.minimum());
+        let start = skip.min(minimum);
+        skip -= start;
+        for _ in start..minimum {
+            if !append(&mut cells, &mut len, *color) {
+                return SideWordPrefix::from_literal(
+                    cells,
+                    len,
+                    SideWordTail::Unknown,
+                );
+            }
+        }
+        if count.is_indef() {
+            return SideWordPrefix::from_literal(
+                cells,
+                len,
+                SideWordTail::Unknown,
+            );
         }
     }
 
@@ -2395,7 +2364,6 @@ struct ReqRun {
     min: u16,
     max: Option<u16>,
     // Exact run-count parity when the backward description proves it.
-    // Stride runs with even step retain this bit.
     parity: Option<u8>,
 }
 
@@ -2470,17 +2438,7 @@ impl<const C: usize> TripleRequirements<C> {
         }
     }
 
-    #[expect(clippy::missing_asserts_for_indexing)]
     fn compile(span: &Span) -> Self {
-        #[derive(Clone, Copy)]
-        struct BlockBoundary {
-            first: usize,
-            last: usize,
-            prefix2: Option<(usize, usize)>,
-            suffix2: Option<(usize, usize)>,
-            exactly_one_cell: bool,
-        }
-
         let mut req = Self {
             masks: [[0; C]; C],
             packed: 0,
@@ -2489,103 +2447,25 @@ impl<const C: usize> TripleRequirements<C> {
         let mut previous_suffix2: Option<(usize, usize)> = None;
 
         for block in span.span.iter() {
-            let boundary = match block {
-                Block::Run { color, count } => {
-                    let color = *color as usize;
-                    let minimum = usize::from(count.minimum());
-                    if minimum >= 3 {
-                        req.add(color, color, color);
-                    }
-
-                    BlockBoundary {
-                        first: color,
-                        last: color,
-                        prefix2: (minimum >= 2)
-                            .then_some((color, color)),
-                        suffix2: (minimum >= 2)
-                            .then_some((color, color)),
-                        exactly_one_cell: matches!(
-                            *count,
-                            BlockCount::Exact(1)
-                        ),
-                    }
-                },
-                Block::Word { word, count } => {
-                    let first = word[0] as usize;
-                    let last = *word.last().unwrap() as usize;
-                    let minimum = count.minimum();
-
-                    // Every concrete member contains at least `minimum`
-                    // whole copies.  Three copies suffice to expose every
-                    // possible length-3 window of a periodic word.
-                    let copies = minimum.min(3);
-                    let mut a = None;
-                    let mut b = None;
-                    for _ in 0..copies {
-                        for &color in word.iter() {
-                            let color = color as usize;
-                            if let (Some(a), Some(b)) = (a, b) {
-                                req.add(a, b, color);
-                            }
-                            a = b;
-                            b = Some(color);
-                        }
-                    }
-
-                    let prefix2 = if word.len() >= 2 {
-                        Some((word[0] as usize, word[1] as usize))
-                    } else if minimum >= 2 {
-                        Some((first, first))
-                    } else {
-                        None
-                    };
-                    let suffix2 = if word.len() >= 2 {
-                        Some((
-                            word[word.len() - 2] as usize,
-                            word[word.len() - 1] as usize,
-                        ))
-                    } else if minimum >= 2 {
-                        Some((last, last))
-                    } else {
-                        None
-                    };
-
-                    BlockBoundary {
-                        first,
-                        last,
-                        prefix2,
-                        suffix2,
-                        exactly_one_cell: word.len() == 1
-                            && matches!(*count, WordCount::Exact(1)),
-                    }
-                },
-            };
-
-            // Triples crossing the block boundary are required only when
-            // the necessary two-cell suffix/prefix is fixed for every
-            // concretization of the adjacent blocks.
+            let color = block.color as usize;
+            let minimum = block.count.minimum();
             if let Some((a, b)) = previous_suffix2 {
-                req.add(a, b, boundary.first);
+                req.add(a, b, color);
             }
-            if let (Some(a), Some((b, c))) =
-                (previous_last, boundary.prefix2)
-            {
-                req.add(a, b, c);
+            if minimum >= 2 {
+                if let Some(a) = previous_last {
+                    req.add(a, color, color);
+                }
+                if minimum >= 3 {
+                    req.add(color, color, color);
+                }
+                previous_suffix2 = Some((color, color));
+            } else if block.count.is_single() {
+                previous_suffix2 = previous_last.map(|a| (a, color));
+            } else {
+                previous_suffix2 = None;
             }
-
-            let combined_suffix2 = boundary.suffix2.map_or_else(
-                || {
-                    if boundary.exactly_one_cell {
-                        previous_last.map(|a| (a, boundary.last))
-                    } else {
-                        None
-                    }
-                },
-                Some,
-            );
-
-            previous_last = Some(boundary.last);
-            previous_suffix2 = combined_suffix2;
+            previous_last = Some(color);
         }
 
         if matches!(&span.end, &TapeEnd::Blanks) {
@@ -2646,13 +2526,6 @@ impl SideMatchRequirements {
     }
 }
 
-#[derive(Clone, Copy)]
-enum FirstResidual {
-    Drop,
-    Replace(BlockCount),
-    ConsumeWord,
-}
-
 fn req_run(color: Color, count: BlockCount) -> ReqRun {
     match count {
         BlockCount::Exact(count) => ReqRun {
@@ -2667,300 +2540,59 @@ fn req_run(color: Color, count: BlockCount) -> ReqRun {
             max: None,
             parity: None,
         },
-        BlockCount::Stride { min, step } => ReqRun {
-            color,
-            min: u16::from(min),
-            max: None,
-            parity: (step & 1 == 0).then_some(min & 1),
-        },
     }
 }
 
 #[expect(clippy::cast_possible_truncation)]
 fn side_run_requirements(span: &Span) -> RequirementSet {
-    #[derive(Clone, Copy)]
-    struct Builder {
-        req: Requirement,
-        runs: usize,
-        last_color: Option<Color>,
-        blocked: bool,
-    }
-
-    fn exact_bounds(value: usize) -> (u16, Option<u16>) {
-        u16::try_from(value)
-            .map_or((u16::MAX, None), |value| (value, Some(value)))
-    }
-
-    fn emit(
-        builder: &mut Builder,
-        color: Color,
-        min: u16,
-        max: Option<u16>,
-        parity: Option<u8>,
-    ) {
-        debug_assert!(min != 0);
-
-        if builder.last_color == Some(color) {
-            let index = builder.runs - 1;
-            if index < 3 {
-                let run = &mut builder.req.runs[index];
-                run.min = run.min.saturating_add(min);
-                run.max = match (run.max, max) {
-                    (Some(left), Some(right)) => {
-                        left.checked_add(right)
-                    },
-                    _ => None,
-                };
-                run.parity = match (run.parity, parity) {
-                    (Some(left), Some(right)) => Some(left ^ right),
-                    _ => None,
-                };
+    // Adjacent runs always have distinct colors. Consuming the near
+    // cell either removes the first run or leaves a shorter one.
+    let mut reqs = [Requirement::EMPTY; 2];
+    let split = span.span.first().is_some_and(|b| b.count.can_be_one());
+    let len = if split { 2 } else { 1 };
+    for (alt, req) in reqs.iter_mut().take(len).enumerate() {
+        req.end_unknown = span.end == TapeEnd::Unknown;
+        let mut runs = 0_usize;
+        for (i, block) in span.span.iter().enumerate() {
+            if !req.end_unknown
+                && i + 1 == span.span.len()
+                && block.blank()
+            {
+                continue;
             }
-            return;
-        }
-
-        let index = builder.runs;
-        if index < 3 {
-            builder.req.runs[index] = ReqRun {
-                color,
-                min,
-                max,
-                parity,
-            };
-        } else if index == 3 {
-            builder.req.fourth_color = Some(color);
-        }
-
-        if color != 0 {
-            builder.req.suffix_nonblank |=
-                (1_u8 << (index.min(4) + 1)) - 1;
-        }
-
-        let bit = side_prefix_color_bit(color);
-        for mask in
-            builder.req.suffix_colors.iter_mut().take(index.min(4) + 1)
-        {
-            *mask |= bit;
-        }
-
-        builder.runs += 1;
-        builder.last_color = Some(color);
-    }
-
-    fn emit_run(
-        builder: &mut Builder,
-        color: Color,
-        count: BlockCount,
-    ) {
-        let req = req_run(color, count);
-        emit(builder, req.color, req.min, req.max, req.parity);
-    }
-
-    const fn settled(builder: &Builder) -> bool {
-        builder.runs > 4 && builder.req.suffix_nonblank & (1 << 4) != 0
-    }
-
-    fn emit_word(
-        builder: &mut Builder,
-        word: &[Color],
-        count: WordCount,
-        skip_first: bool,
-    ) {
-        debug_assert_ne!(word, []);
-        let copies = count.minimum();
-        debug_assert!(copies != 0);
-
-        if word.iter().all(|&color| color == word[0]) {
-            let total = word
-                .len()
-                .checked_mul(copies)
-                .and_then(|cells| {
-                    cells.checked_sub(usize::from(skip_first))
-                })
-                .unwrap_or(usize::MAX);
-            if total != 0 {
-                let (min, max) = exact_bounds(total);
-                emit(
-                    builder,
-                    word[0],
-                    min,
-                    max,
-                    Some((total & 1) as u8),
-                );
+            let mut count = block.count;
+            if i == 0 {
+                if count.is_single() || (split && alt == 0) {
+                    continue;
+                }
+                count.decrement_after_pull();
             }
-            if count.is_indef() {
-                builder.req.end_unknown = true;
-                builder.blocked = true;
+            let color = block.color;
+            if runs < 3 {
+                req.runs[runs] = req_run(color, count);
+            } else if runs == 3 {
+                req.fourth_color = Some(color);
             }
-            return;
-        }
-
-        let mut copy = 0_usize;
-        while copy < copies {
-            let start = usize::from(skip_first && copy == 0);
-            for &color in &word[start..] {
-                emit(builder, color, 1, Some(1), Some(1));
+            let depth = runs.min(4) + 1;
+            if color != 0 {
+                req.suffix_nonblank |= (1_u8 << depth) - 1;
             }
-            copy += 1;
-
-            // For a non-homogeneous periodic word, only the first four
-            // logical run colors and whether anything nonblank lies beyond
-            // them can affect this matcher. Stop once both are settled.
-            if settled(builder) {
+            let bit = side_prefix_color_bit(color);
+            for mask in req.suffix_colors.iter_mut().take(depth) {
+                *mask |= bit;
+            }
+            runs += 1;
+            if runs > 4 && req.suffix_nonblank & (1 << 4) != 0 {
                 break;
             }
         }
-
-        if count.is_indef() {
-            // Extra copies are optional and add more logical runs, so
-            // farther explicit blocks no longer occupy a fixed prefix
-            // position. Keep the guaranteed prefix and conservatively
-            // forget everything beyond it.
-            builder.req.end_unknown = true;
-            builder.blocked = true;
-        }
-    }
-
-    fn emit_full_block(builder: &mut Builder, block: &Block) {
-        if builder.blocked {
-            return;
-        }
-
-        match block {
-            Block::Run { color, count } => {
-                emit_run(builder, *color, *count);
-            },
-            Block::Word { word, count } => {
-                emit_word(builder, word, *count, false);
-            },
-        }
-    }
-
-    let end_unknown = span.end == TapeEnd::Unknown;
-    let Some(first) = span.span.first() else {
-        let req = Requirement {
-            end_unknown,
-            ..Requirement::EMPTY
-        };
-        return RequirementSet {
-            reqs: [req, Requirement::EMPTY],
-            len: 1,
-            unconstrained: req.unconstrained(),
-        };
-    };
-
-    let (first_mode, second_mode) = match first {
-        Block::Run { count, .. } => match count {
-            BlockCount::Exact(1) => (FirstResidual::Drop, None),
-            BlockCount::Exact(count) => (
-                FirstResidual::Replace(BlockCount::Exact(count - 1)),
-                None,
-            ),
-            BlockCount::AtLeast(1) => (
-                FirstResidual::Drop,
-                Some(FirstResidual::Replace(BlockCount::AtLeast(1))),
-            ),
-            BlockCount::AtLeast(count) => (
-                FirstResidual::Replace(BlockCount::AtLeast(count - 1)),
-                None,
-            ),
-            BlockCount::Stride { min: 1, step } => (
-                FirstResidual::Drop,
-                Some(FirstResidual::Replace(BlockCount::Stride {
-                    min: *step,
-                    step: *step,
-                })),
-            ),
-            BlockCount::Stride { min, step } => (
-                FirstResidual::Replace(BlockCount::Stride {
-                    min: min - 1,
-                    step: *step,
-                }),
-                None,
-            ),
-        },
-        Block::Word { .. } => (FirstResidual::ConsumeWord, None),
-    };
-
-    let len = if second_mode.is_some() { 2 } else { 1 };
-    let modes = [first_mode, second_mode.unwrap_or(first_mode)];
-    let mut builders = [
-        Builder {
-            req: Requirement {
-                end_unknown,
-                ..Requirement::EMPTY
-            },
-            runs: 0,
-            last_color: None,
-            blocked: false,
-        },
-        Builder {
-            req: Requirement {
-                end_unknown,
-                ..Requirement::EMPTY
-            },
-            runs: 0,
-            last_color: None,
-            blocked: false,
-        },
-    ];
-
-    let block_count = span.span.len();
-    for (source_index, block) in span.span.iter().enumerate() {
-        // A whole explicit blank block at a known-blank far end is
-        // redundant, matching absorb_trailing_blanks/the old builder.
-        if !end_unknown
-            && source_index + 1 == block_count
-            && block.blank()
-        {
-            continue;
-        }
-
-        for alt in 0..len {
-            if source_index == 0 {
-                match modes[alt] {
-                    FirstResidual::Drop => {},
-                    FirstResidual::Replace(count) => {
-                        let (color, _) = block
-                            .run()
-                            .expect("Replace applies only to runs");
-                        emit_run(&mut builders[alt], color, count);
-                    },
-                    FirstResidual::ConsumeWord => {
-                        let Block::Word { word, count } = block else {
-                            unreachable!()
-                        };
-                        emit_word(
-                            &mut builders[alt],
-                            word,
-                            *count,
-                            true,
-                        );
-                    },
-                }
-            } else {
-                emit_full_block(&mut builders[alt], block);
-            }
-        }
-
-        if (0..len).all(|alt| settled(&builders[alt])) {
-            break;
-        }
-    }
-
-    let mut reqs = [Requirement::EMPTY; 2];
-    for alt in 0..len {
-        let builder = &mut builders[alt];
-        builder.req.run_count = builder.runs.min(4) as u8;
-
-        if builder.req.end_unknown && (1..=3).contains(&builder.runs) {
-            let last = &mut builder.req.runs[builder.runs - 1];
+        req.run_count = runs.min(4) as u8;
+        if req.end_unknown && (1..=3).contains(&runs) {
+            let last = &mut req.runs[runs - 1];
             last.max = None;
             last.parity = None;
         }
-        reqs[alt] = builder.req;
     }
-
     RequirementSet {
         reqs,
         len: len as u8,
@@ -4223,17 +3855,58 @@ impl<const S: usize, const C: usize> TailMasks<S, C, true> {
     }
 }
 
+// A push publishes a possible tail. A pop asks for every tail under
+// the same key. Either can arrive first. Emit in insertion order so
+// each search keeps its existing worklist order and budget accounting.
+struct Extensions<T, N> {
+    tails: Vec<T>,
+    waiting: Vec<N>,
+}
+
+impl<T, N> Default for Extensions<T, N> {
+    fn default() -> Self {
+        Self {
+            tails: Vec::new(),
+            waiting: Vec::new(),
+        }
+    }
+}
+
+impl<T: Copy + PartialEq, N: Copy> Extensions<T, N> {
+    fn publish<S: Copy>(
+        &mut self,
+        tail: T,
+        side: S,
+        mut emit: impl FnMut(N, S, T) -> Option<()>,
+    ) -> Option<()> {
+        if !self.tails.contains(&tail) {
+            self.tails.push(tail);
+            for &node in &self.waiting {
+                emit(node, side, tail)?;
+            }
+        }
+        Some(())
+    }
+
+    fn request<S: Copy>(
+        &mut self,
+        node: N,
+        side: S,
+        mut emit: impl FnMut(N, S, T) -> Option<()>,
+    ) -> Option<()> {
+        for &tail in &self.tails {
+            emit(node, side, tail)?;
+        }
+        self.waiting.push(node);
+        Some(())
+    }
+}
+
 // Both words are stored nearest cell first. A tail fact says that on one
 // side a four-cell overlap may be followed by a particular fifth color.
 type FiveCells = [Color; 5];
 type FiveCellNode = PhaseNode<FiveCells>;
-
-#[derive(Default)]
-struct WindowExtensions {
-    colors: Vec<Color>,
-    // The last cell on this side of each successor is awaiting a color.
-    waiting: Vec<FiveCellNode>,
-}
+type WindowExtensions = Extensions<Color, FiveCellNode>;
 
 // The common two- and three-color machines have only 16 or 81
 // overlaps per side. Use the printed alphabet (plus blank), so padding
@@ -4308,7 +3981,7 @@ impl FiveCellWindows {
         };
         let mut extensions = WindowOverlapTable::new(instrs);
         for side in 0..2 {
-            extensions.row(side, [0; 4]).colors.push(0);
+            extensions.row(side, [0; 4]).tails.push(0);
         }
 
         let mut seen = Set::new();
@@ -4354,20 +4027,10 @@ impl FiveCellWindows {
 
             // Pushing hides the fifth old cell. Publish it under the
             // preceding four old cells and replay any earlier matching pops.
-            let pushed = extensions.row(push, prefix);
-            if !pushed.colors.contains(&hidden) {
-                pushed.colors.push(hidden);
-                for &next in &pushed.waiting {
-                    emit(next, push, hidden)?;
-                }
-            }
-
-            // emit supplies the last cell before inserting the node.
-            let pulled = extensions.row(pull, overlap);
-            for &color in &pulled.colors {
-                emit(next, pull, color)?;
-            }
-            pulled.waiting.push(next);
+            extensions
+                .row(push, prefix)
+                .publish(hidden, push, &mut emit)?;
+            extensions.row(pull, overlap).request(next, pull, emit)?;
         }
 
         // Only a completed closure can be used to reject a configuration.
@@ -4386,13 +4049,96 @@ impl FiveCellWindows {
         Some(Self { by_slot })
     }
 
+    // Restrict the first variable run on each side. A known prefix of
+    // length five covers every longer continuation with that prefix.
+    // Only a completed table may rule out a length.
+    fn refine(&self, state: State, tape: &mut Tape) -> bool {
+        if !self.allows(state, tape) {
+            return false;
+        }
+        for left in [true, false] {
+            let span = if left { &tape.lspan } else { &tape.rspan };
+            // The horizon counts cells available to the variable run.
+            // Only exact runs before it consume part of that budget.
+            let mut remaining = 5_usize;
+            let mut target = None;
+            for (index, block) in
+                span.span.blocks.iter().enumerate().rev()
+            {
+                let minimum = usize::from(block.count.minimum());
+                if minimum >= remaining {
+                    break;
+                }
+                if block.count.is_indef() {
+                    target = Some((index, block.color, block.count));
+                    break;
+                }
+                remaining -= minimum;
+            }
+            let Some((index, color, domain)) = target else {
+                continue;
+            };
+            let mut length = domain.minimum();
+            let mut first = None;
+            let mut several = false;
+            loop {
+                let beyond = usize::from(length) >= remaining;
+                let side = if left {
+                    &mut tape.lspan
+                } else {
+                    &mut tape.rspan
+                };
+                side.span.blocks[index] = Block::exact(color, length);
+                if self.allows(state, tape) {
+                    several |= first.is_some() || beyond;
+                    first.get_or_insert(length);
+                }
+                if beyond || several {
+                    break;
+                }
+                // The window boundary stops this loop at length five.
+                length += 1;
+            }
+            let Some(low) = first else {
+                return false;
+            };
+            let count = if several {
+                BlockCount::at_least(low)
+            } else {
+                BlockCount::exact(low)
+            };
+            let side = if left {
+                &mut tape.lspan
+            } else {
+                &mut tape.rspan
+            };
+            side.span.blocks[index] = Block { color, count };
+            if count != domain {
+                #[cfg(debug_assertions)]
+                println!("window-tighten | {state} | {tape}");
+            }
+        }
+        true
+    }
+
     fn allows(&self, state: State, tape: &Tape) -> bool {
         let slot = (usize::from(state), usize::from(tape.scan));
+        self.allows_prefixes(
+            slot,
+            tape.lspan.known_prefix::<5>(),
+            tape.rspan.known_prefix::<5>(),
+        )
+    }
+
+    fn allows_prefixes(
+        &self,
+        slot: (usize, usize),
+        (left, nl): (FiveCells, usize),
+        (right, nr): (FiveCells, usize),
+    ) -> bool {
         let Some(windows) = self.by_slot.get(&slot) else {
             return false;
         };
-        let (left, nl) = tape.lspan.known_prefix::<5>();
-        let (right, nr) = tape.rspan.known_prefix::<5>();
         if windows.len() >= WINDOW_SORT_THRESHOLD && nl != 0 {
             // Unknown suffixes are zero in known_prefix. This is the
             // smallest joint word that could match the requested prefixes.
@@ -4412,6 +4158,178 @@ impl FiveCellWindows {
     }
 }
 
+// Backward NFA. A state names a set of stacks by its first five
+// symbols and whether a nonzero is guaranteed beyond those symbols.
+// Short prefixes end in a wildcard. The empty wildcard pops any color.
+// Edges point from a pushed stack to its possible one-cell residuals.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct RegularHalf {
+    cells: FiveCells,
+    len: u8,
+    ink: bool,
+}
+
+impl RegularHalf {
+    const ANY: Self = Self {
+        cells: [0; 5],
+        len: 0,
+        ink: false,
+    };
+    const ZERO: Self = Self {
+        cells: [0; 5],
+        len: 5,
+        ink: false,
+    };
+
+    #[expect(clippy::many_single_char_names)]
+    fn push(self, color: Color) -> Self {
+        let [a, b, c, d, e] = self.cells;
+        Self {
+            cells: [color, a, b, c, d],
+            len: (self.len + 1).min(5),
+            ink: self.ink || e != 0,
+        }
+    }
+
+    fn can_be_blank(self) -> bool {
+        !self.ink && self.cells == [0; 5]
+    }
+
+    fn prefix(self) -> (FiveCells, usize) {
+        (self.cells, usize::from(self.len))
+    }
+}
+
+type RegularNode = PhaseNode<RegularHalf>;
+
+type RegularGraph =
+    Dict<(usize, RegularHalf), Extensions<RegularHalf, RegularNode>>;
+
+fn regular_seed(
+    graph: &mut RegularGraph,
+    side: usize,
+    span: &Span,
+) -> Option<RegularHalf> {
+    // The current targets have empty sides or one exact neighbor.
+    // Unsupported seed formats make this pass inconclusive.
+    let mut head = if span.end == TapeEnd::Blanks {
+        RegularHalf::ZERO
+    } else {
+        RegularHalf::ANY
+    };
+    if head == RegularHalf::ZERO {
+        let edges = graph.entry((side, head)).or_default();
+        if edges.tails.is_empty() {
+            edges.tails.push(head);
+        }
+    }
+    for block in span.span.iter().rev() {
+        if !block.count.is_single() {
+            return None;
+        }
+        let pushed = head.push(block.color);
+        let edges = graph.entry((side, pushed)).or_default();
+        if !edges.tails.contains(&head) {
+            edges.tails.push(head);
+        }
+        head = pushed;
+    }
+    Some(head)
+}
+
+// Only an exhausted worklist certifies exclusion. In particular, a new
+// edge must wake up OLD pop requests even if their source was seen.
+// Whole nodes retain the pairing of left and right stack languages.
+fn regular_closure<const S: usize, const C: usize>(
+    instrs: &BkwInstrs<S, C>,
+    targets: &Configs,
+    windows: Option<&FiveCellWindows>,
+) -> Option<usize> {
+    let mut graph = RegularGraph::new();
+    let mut pending = Vec::new();
+    let mut seen = Set::new();
+    let mut budget: usize = 0x0001_0000;
+    for config in targets {
+        pending.push(RegularNode {
+            state: usize::from(config.state),
+            scan: usize::from(config.tape.scan),
+            sides: [
+                regular_seed(&mut graph, 0, &config.tape.lspan)?,
+                regular_seed(&mut graph, 1, &config.tape.rspan)?,
+            ],
+        });
+    }
+    let mut incoming: [Vec<(usize, BkwWriter)>; S] =
+        core::array::from_fn(|_| Vec::new());
+    for (print, writers) in instrs.writers.iter().enumerate() {
+        for &writer in writers {
+            incoming[writer.next_state].push((print, writer));
+        }
+    }
+    while let Some(node) = pending.pop() {
+        if !seen.insert(node) {
+            continue;
+        }
+        if seen.len() > 0x2000 {
+            return None;
+        }
+        let [left, right] = node.sides;
+        if node.state == 0
+            && node.scan == 0
+            && left.can_be_blank()
+            && right.can_be_blank()
+        {
+            return None;
+        }
+        if windows.is_some_and(|table| {
+            !table.allows_prefixes(
+                (node.state, node.scan),
+                left.prefix(),
+                right.prefix(),
+            )
+        }) {
+            continue;
+        }
+        for &(print, writer) in &incoming[node.state] {
+            budget = budget.checked_sub(1)?;
+            let pull = usize::from(!writer.shift);
+            let push = 1 - pull;
+            let top = node.sides[pull];
+            if top.len != 0 && usize::from(top.cells[0]) != print {
+                continue;
+            }
+            let old = node.sides[push];
+            let new = old.push(Color::try_from(node.scan).ok()?);
+            let mut emit =
+                |mut child: RegularNode, side: usize, tail| {
+                    budget = budget.checked_sub(1)?;
+                    child.sides[side] = tail;
+                    pending.push(child);
+                    Some(())
+                };
+            graph
+                .entry((push, new))
+                .or_default()
+                .publish(old, push, &mut emit)?;
+            let mut request = RegularNode {
+                state: writer.state,
+                scan: writer.scan,
+                sides: node.sides,
+            };
+            request.sides[push] = new;
+            if top == RegularHalf::ANY {
+                pending.push(request);
+                continue;
+            }
+            graph
+                .entry((pull, top))
+                .or_default()
+                .request(request, pull, emit)?;
+        }
+    }
+    Some(seen.len())
+}
+
 // The center block executes exactly until the head leaves it. All five
 // blocks are in physical left-to-right order.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -4422,11 +4340,8 @@ struct BlockWindow<const W: usize, const D: usize> {
     outside: [[bool; D]; 2],
 }
 
-#[derive(Default)]
-struct BlockExtensions<const W: usize, const D: usize> {
-    tails: Vec<([Color; W], [bool; D])>,
-    waiting: Vec<BlockWindow<W, D>>,
-}
+type BlockExtensions<const W: usize, const D: usize> =
+    Extensions<([Color; W], [bool; D]), BlockWindow<W, D>>;
 
 struct BlockTarget {
     blank_sides: [bool; 2],
@@ -4629,9 +4544,9 @@ impl<
         short_probe: bool,
         node_limit: usize,
     ) -> bool {
-        if self.edges > 4096
+        if self.edges > 0x1000
             || self.seen.len() > node_limit
-            || self.microsteps > 4096
+            || self.microsteps > 0x1000
         {
             return false;
         }
@@ -4661,7 +4576,7 @@ impl<
             let Some(modulus) =
                 writer_radix.checked_pow(self.writer_history - 1)
             else {
-                self.microsteps = 4097;
+                self.microsteps = 0x1001;
                 return false;
             };
             modulus
@@ -4717,7 +4632,7 @@ impl<
                     continue 'worklist;
                 };
                 self.microsteps += 1;
-                if self.microsteps > 4096 {
+                if self.microsteps > 0x1000 {
                     return false;
                 }
                 node.blocks[2][index] = if WRITER_PAIR {
@@ -4729,7 +4644,7 @@ impl<
                         writer_radix,
                         history_modulus,
                     ) else {
-                        self.microsteps = 4097;
+                        self.microsteps = 0x1001;
                         return false;
                     };
                     token
@@ -4737,7 +4652,7 @@ impl<
                     // Decline this optional certificate if a reachable write
                     // exceeds the encoding. Padded, unused slots cost nothing.
                     if print >= 16 {
-                        self.microsteps = 4097;
+                        self.microsteps = 0x1001;
                         return false;
                     }
                     let tag = if FIRST_WRITER {
@@ -4753,7 +4668,7 @@ impl<
                     };
                     let Ok(token) = Color::try_from((tag << 4) | print)
                     else {
-                        self.microsteps = 4097;
+                        self.microsteps = 0x1001;
                         return false;
                     };
                     token
@@ -4830,18 +4745,18 @@ impl<
                 [bool; D],
             )| {
                 *edges += 1;
-                if *edges > 4096 {
-                    return false;
+                if *edges > 0x1000 {
+                    return None;
                 }
                 next.outside[usize::from(side)] = outside;
                 next.blocks[if side { 4 } else { 0 }] = tail;
                 if seen.insert(next) {
                     if seen.len() > node_limit {
-                        return false;
+                        return None;
                     }
                     pending.push(next);
                 }
-                true
+                Some(())
             };
 
             let hidden = (hidden, beyond_hidden);
@@ -4849,24 +4764,16 @@ impl<
                 .extensions
                 .entry((!right, anchor, pushed_status))
                 .or_default();
-            if !pushed.tails.contains(&hidden) {
-                pushed.tails.push(hidden);
-                for &waiting in &pushed.waiting {
-                    if !emit(waiting, !right, hidden) {
-                        return false;
-                    }
-                }
+            if pushed.publish(hidden, !right, &mut emit).is_none() {
+                return false;
             }
             let pulled = self
                 .extensions
                 .entry((right, needed, pulled_status))
                 .or_default();
-            for &tail in &pulled.tails {
-                if !emit(node, right, tail) {
-                    return false;
-                }
+            if pulled.request(node, right, emit).is_none() {
+                return false;
             }
-            pulled.waiting.push(node);
         }
         true
     }
@@ -4898,8 +4805,7 @@ where
         return Refuted(0);
     }
 
-    // The common path is still one ordinary BKW pass: no cycle-edge history
-    // is built unless a real u8 count overflow is encountered.
+    // Prepare forward facts once and reuse them for every fallback.
     let local_instrs = OnceCell::new();
     let instrs = instrs.unwrap_or_else(|| {
         local_instrs.get_or_init(|| BkwInstrs::new(prog))
@@ -4909,7 +4815,7 @@ where
     else {
         return Refuted(0);
     };
-    let first = cant_reach_once::<s, c, false>(
+    let first = cant_reach_once::<s, c>(
         &prepared,
         steps,
         &entrypoints,
@@ -4930,29 +4836,29 @@ where
         return Refuted(0);
     }
 
-    if matches!(first, CountLimit) {
-        // Certificate-only fallback. Count overflow is only the trigger for the
-        // expensive cycle pass. The retry keeps the original single-color run
-        // counts exact and records recurring predecessor edges. Repeated-word
-        // widening is the separate sound abstraction used in both passes. When one particular edge would
-        // overflow after a stable increasing recurrence, only that edge is cut;
-        // sibling exits and unrelated frontier branches remain live. Thus cycle
-        // handling cannot invent a new predecessor entrance.
-        //
-        // This pass has its own budget.  Cutting one overflowing lineage can leave
-        // finite sibling/exit cones that need more predecessor layers than the
-        // caller's cheap-pass budget.  Restoring the larger overflow-only budget
-        // cannot affect programs that did not first hit CountLimit.
-        let cycle_steps = steps.max(4_096);
-        if let Refuted(step) = cant_reach_once::<s, c, true>(
-            &prepared,
-            cycle_steps,
-            &entrypoints,
-            instrs,
-            use_exact_seen,
-        ) {
-            return Refuted(step);
+    // An overflow leaves the ordinary pass inconclusive. Try the same
+    // finite closure from the original targets, without a second BKW run.
+    if matches!(first, CountLimit)
+        && let Some(size) = prepared.regular_result.get_or_init(|| {
+            let windows = prepared
+                .wide_windows
+                .get()
+                .and_then(Option::as_ref)
+                .or_else(|| {
+                    prepared
+                        .run_windows
+                        .get_or_init(|| {
+                            build_windows(&prepared, instrs, true)
+                        })
+                        .as_ref()
+                });
+            regular_closure(instrs, &prepared.configs, windows)
+        })
+    {
+        if cfg!(debug_assertions) {
+            println!("regular-closure | overflow | {size} nodes");
         }
+        return Refuted(0);
     }
 
     // A translated block boundary keeps different reversals exact. Widen
@@ -5010,9 +4916,9 @@ where
     // agree on both the current colors and the reads that preceded the writes.
     let configs = &prepared.configs;
     if BlockWindowSearch::<2, 1, true>::new(0)
-        .refutes(instrs, configs, false, 1024)
+        .refutes(instrs, configs, false, 0x0400)
         || BlockWindowSearch::<3, 1, true>::new(0)
-            .refutes(instrs, configs, false, 1024)
+            .refutes(instrs, configs, false, 0x0400)
     {
         return Refuted(0);
     }
@@ -5027,13 +4933,13 @@ where
     if BlockWindowSearch::<1, 1, true, true>::new(0)
         .refutes(instrs, configs, false, 512)
         || BlockWindowSearch::<2, 1, true, true>::new(0)
-            .refutes(instrs, configs, false, 1024)
+            .refutes(instrs, configs, false, 0x0400)
     {
         return Refuted(0);
     }
     if has_blank_side
         && BlockWindowSearch::<3, 1, true, true>::new(0)
-            .refutes(instrs, configs, false, 1024)
+            .refutes(instrs, configs, false, 0x0400)
     {
         return Refuted(0);
     }
@@ -5095,8 +5001,15 @@ struct CrossingNode<Entry = Slot> {
 struct FrameExtensions<Half = u16, Entry = Slot> {
     half: Half,
     write: CrossingWrite,
-    remainders: Vec<u16>,
-    waiting: Vec<CrossingNode<Entry>>,
+    links: Extensions<u16, CrossingNode<Entry>>,
+}
+
+impl<H: Default, E: Default> FrameExtensions<H, E> {
+    fn blank() -> Self {
+        let mut frame = Self::default();
+        frame.links.tails.push(0);
+        frame
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -5162,7 +5075,9 @@ impl RunCrossings {
             }
         }
         if multi_state_frontier
-            && search.closes(instrs, 1, 3, 2, 0, 1536, [0; 2]).is_some()
+            && search
+                .closes(instrs, 1, 3, 2, 0, 0x0600, [0; 2])
+                .is_some()
         {
             return Refuted(0);
         }
@@ -5173,27 +5088,27 @@ impl RunCrossings {
         let plans: &[(usize, usize, u8, usize, usize)] =
             if !defined_target {
                 &[
-                    (2, 3, 3, 0, 4096),
-                    (4, 3, 2, 0, 4096),
-                    (1, 3, 2, 0, 1024),
-                    (1, 3, 3, 0, 2048),
-                    (2, 2, 2, 0, 2048),
-                    (6, 3, 2, 0, 4096),
-                    (8, 2, 2, 0, 8192),
+                    (2, 3, 3, 0, 0x1000),
+                    (4, 3, 2, 0, 0x1000),
+                    (1, 3, 2, 0, 0x0400),
+                    (1, 3, 3, 0, 0x0800),
+                    (2, 2, 2, 0, 0x0800),
+                    (6, 3, 2, 0, 0x1000),
+                    (8, 2, 2, 0, 0x2000),
                 ]
             } else if blank_tape {
                 &[(4, 3, 2, 0, 768)]
             } else if blank_half && !multi_state_frontier {
                 &[
-                    (2, 3, 3, 0, 1536),
-                    (3, 3, 2, 1, 2048),
-                    (3, 2, 2, 0, 4096),
-                    (4, 3, 2, 0, 4096),
-                    (6, 3, 2, 0, 4096),
-                    (8, 2, 2, 0, 2048),
+                    (2, 3, 3, 0, 0x0600),
+                    (3, 3, 2, 1, 0x0800),
+                    (3, 2, 2, 0, 0x1000),
+                    (4, 3, 2, 0, 0x1000),
+                    (6, 3, 2, 0, 0x1000),
+                    (8, 2, 2, 0, 0x0800),
                 ]
             } else if blank_half {
-                &[(2, 3, 3, 0, 1536), (3, 3, 2, 1, 2048)]
+                &[(2, 3, 3, 0, 0x0600), (3, 3, 2, 1, 0x0800)]
             } else {
                 &[(2, 3, 3, 0, 256), (4, 3, 2, 0, 512)]
             };
@@ -5314,12 +5229,8 @@ impl RunCrossings {
         >; 2] = core::array::from_fn(|_| Dict::new());
         #[expect(clippy::disallowed_names)]
         let mut rows: [Vec<FrameExtensions<CountedHalf, Entry>>;
-            2] = core::array::from_fn(|_| {
-            vec![FrameExtensions {
-                remainders: vec![0],
-                ..FrameExtensions::default()
-            }]
-        });
+            2] =
+            core::array::from_fn(|_| vec![FrameExtensions::blank()]);
         let mut children = Vec::new();
         let mut edges = 0;
         let mut steps = 0;
@@ -5515,28 +5426,15 @@ impl CrossingContexts {
         let pushed = next.sides[push];
         let old_id = node.sides[push];
         let source_id = usize::from(node.sides[pull]);
-        // A pop either exposes the initial blank or undoes a previous
-        // push with this frame. Replay both arrival orders of these facts.
-        let pushed_row = &mut rows[push][usize::from(pushed)];
-        if !pushed_row.remainders.contains(&old_id) {
-            pushed_row.remainders.push(old_id);
-            for &child in &pushed_row.waiting {
-                emit(child, push, old_id)?;
-            }
-        }
-        let pulled_row = &mut rows[pull][source_id];
-        // An identical waiter already received every published remainder.
-        // Bound the duplicate scan on highly ambiguous rows.
-        if pulled_row.waiting.len() <= 16
-            && pulled_row.waiting.contains(&next)
-        {
+        rows[push][usize::from(pushed)]
+            .links
+            .publish(old_id, push, &mut emit)?;
+        let links = &mut rows[pull][source_id].links;
+        // Only crossing searches skip duplicate requests on small lists.
+        if links.waiting.len() <= 16 && links.waiting.contains(&next) {
             return Some(());
         }
-        for &tail in &pulled_row.remainders {
-            emit(next, pull, tail)?;
-        }
-        pulled_row.waiting.push(next);
-        Some(())
+        links.request(next, pull, emit)
     }
 
     // An undefined instruction aborts the proof. A repeated local
@@ -5599,7 +5497,7 @@ impl CrossingContexts {
         >; 2] = core::array::from_fn(|_| {
             let mut side: Vec<_> =
                 (0..16).map(|_| FrameExtensions::default()).collect();
-            side[0].remainders.push(0);
+            side[0] = FrameExtensions::blank();
             side
         });
         let initial = CrossingNode {
@@ -5716,12 +5614,7 @@ impl CrossingContexts {
             core::array::from_fn(|_| Dict::new());
         #[expect(clippy::disallowed_names)]
         let mut rows: [Vec<FrameExtensions>; 2] =
-            core::array::from_fn(|_| {
-                vec![FrameExtensions {
-                    remainders: vec![0],
-                    ..FrameExtensions::default()
-                }]
-            });
+            core::array::from_fn(|_| vec![FrameExtensions::blank()]);
 
         while let Some(node) = pending.pop() {
             let BinaryBlockExit::Cross(state, right, word) =
@@ -5810,12 +5703,7 @@ impl CrossingContexts {
             core::array::from_fn(|_| Dict::new());
         #[expect(clippy::disallowed_names)]
         let mut rows: [Vec<FrameExtensions<u32>>; 2] =
-            core::array::from_fn(|_| {
-                vec![FrameExtensions {
-                    remainders: vec![0],
-                    ..FrameExtensions::default()
-                }]
-            });
+            core::array::from_fn(|_| vec![FrameExtensions::blank()]);
         let mut steps = 0;
         let mut edges = 0;
         'work: while let Some(node) = pending.pop() {
@@ -5834,7 +5722,7 @@ impl CrossingContexts {
                     continue 'work;
                 };
                 steps += 1;
-                if steps > 4096 || print > 3 {
+                if steps > 0x1000 || print > 3 {
                     return None;
                 }
                 word = (word & !(3 << shift))
@@ -5887,12 +5775,12 @@ impl CrossingContexts {
                 pull,
                 |mut child, side, tail| {
                     edges += 1;
-                    if edges > 2048 {
+                    if edges > 0x0800 {
                         return None;
                     }
                     child.sides[side] = tail;
                     if seen.insert(child) {
-                        if seen.len() > 1280 {
+                        if seen.len() > 0x0500 {
                             return None;
                         }
                         pending.push(child);
@@ -5972,12 +5860,7 @@ impl CrossingContexts {
             });
         #[expect(clippy::disallowed_names)]
         let mut rows: [Vec<FrameExtensions>; 2] =
-            core::array::from_fn(|_| {
-                vec![FrameExtensions {
-                    remainders: vec![0],
-                    ..FrameExtensions::default()
-                }]
-            });
+            core::array::from_fn(|_| vec![FrameExtensions::blank()]);
         let initial = CrossingNode {
             slot: (0, 0),
             sides: [0; 2],
@@ -6254,7 +6137,7 @@ impl CrossingContexts {
     ) -> Option<Self> {
         let build = |depth| {
             Self::build::<0, false, S, C>(
-                instrs, depth, windows, 1280, 4096,
+                instrs, depth, windows, 0x0500, 0x1000,
             )
         };
         let (mut wide, nodes, edges) = build(3).or_else(|| build(2))?;
@@ -6268,7 +6151,7 @@ impl CrossingContexts {
                 1,
                 windows,
                 nodes.min(512),
-                edges.min(2048),
+                edges.min(0x0800),
             )
         {
             wide.intersect_spatial(&spatial);
@@ -6281,8 +6164,8 @@ impl CrossingContexts {
                 instrs,
                 2,
                 windows,
-                (2 * (1280 - nodes)).min(768),
-                (4 * (4096 - edges)).min(3072),
+                (2 * (0x0500 - nodes)).min(768),
+                (4 * (0x1000 - edges)).min(0x0c00),
             )
         {
             // Project a longer half onto the two cells and the remote-ink bit.
@@ -6299,8 +6182,8 @@ impl CrossingContexts {
                 !pairs.is_empty()
             });
         }
-        let used_nodes = 1280 - nodes;
-        let used_edges = 4096 - edges;
+        let used_nodes = 0x0500 - nodes;
+        let used_edges = 0x1000 - edges;
         if used_edges > used_nodes && used_edges <= 2 * used_nodes {
             #[expect(clippy::disallowed_names)]
             let max_print =
@@ -6328,8 +6211,8 @@ impl CrossingContexts {
             if !blank_side && !halt_only {
                 return Some(wide);
             }
-            let node_limit = (3 * used_nodes).min(1280);
-            let edge_limit = (3 * used_edges).min(4096);
+            let node_limit = (3 * used_nodes).min(0x0500);
+            let edge_limit = (3 * used_edges).min(0x1000);
             let packed = match max_print {
                 Some(0 | 1) => Self::build_frames::<0, false, 1, S, C>(
                     instrs, 10, wide.depth, windows, node_limit,
@@ -6526,34 +6409,23 @@ impl CrossingContexts {
         let mut variable = false;
         let mut may_have_ink = span.end == TapeEnd::Unknown;
         for block in span.span.iter() {
-            let (copies, stride) = phase_repetitions(block);
-            let word = block.word();
-            let length = word.len().saturating_mul(copies);
+            let length = usize::from(block.count.minimum());
             if !variable {
-                for &color in
-                    word.iter().cycle().take(remaining.min(length))
-                {
-                    if color >= 16 {
+                for _ in 0..remaining.min(length) {
+                    if block.color >= 16 {
                         return None;
                     }
-                    value |= u16::from(color) << (4 * known);
+                    value |= u16::from(block.color) << (4 * known);
                     known += 1;
                 }
             }
-            if length > remaining {
-                // The last mandatory copy is the farthest one. Its suffix
-                // decides whether even the shortest span has remote ink.
-                let start = remaining.saturating_sub(
-                    word.len().saturating_mul(copies - 1),
-                );
-                if word[start..].iter().any(|&color| color != 0) {
-                    return Some((
-                        ((1_u16 << (4 * known)) - 1) | dirty,
-                        value | dirty,
-                    ));
-                }
+            if length > remaining && block.color != 0 {
+                return Some((
+                    ((1_u16 << (4 * known)) - 1) | dirty,
+                    value | dirty,
+                ));
             }
-            variable |= stride.is_some();
+            variable |= block.count.is_indef();
             if variable && !may_have_ink {
                 may_have_ink = block.contains_nonblank();
             }
@@ -6668,7 +6540,7 @@ fn tail_automata_refute<const S: usize, const C: usize>(
     let mut microsteps = 0;
     let mut edges = 0;
     for automaton in candidates {
-        if microsteps >= 4096 || edges >= 4096 {
+        if microsteps >= 0x1000 || edges >= 0x1000 {
             break;
         }
         let mut search = BlockWindowSearch::<1, 1>::new(0);
@@ -6694,7 +6566,7 @@ fn two_writer_history_refutes<const S: usize, const C: usize>(
     let mut edges = 0;
     macro_rules! attempt {
         ($width:literal, $limit:literal) => {{
-            if microsteps >= 4096 || edges >= 4096 {
+            if microsteps >= 0x1000 || edges >= 0x1000 {
                 return false;
             }
             let mut search =
@@ -6752,7 +6624,7 @@ fn deeper_writer_history_refutes<const S: usize, const C: usize>(
     let mut edges = 0;
     macro_rules! attempt {
         ($depth:literal, $width:literal, $limit:literal) => {{
-            if microsteps >= 4096 || edges >= 4096 {
+            if microsteps >= 0x1000 || edges >= 0x1000 {
                 return false;
             }
             if fits($depth) {
@@ -6912,7 +6784,7 @@ impl<const S: usize, const C: usize> PhaseFilters<S, C> {
         ));
         quad = retain_phase!(quad.intersect(
             QuadPhasePossible::with_phases::<1>(
-                instrs, 384, 1, true, 1024, 64
+                instrs, 384, 1, true, 0x0400, 64
             ),
         ));
         quad = retain_phase!(
@@ -6925,7 +6797,7 @@ impl<const S: usize, const C: usize> PhaseFilters<S, C> {
         ));
         quad = retain_phase!(quad.intersect(
             QuadPhasePossible::from_write_tags::<3, true>(
-                instrs, 512, 1280, 128
+                instrs, 512, 0x0500, 128
             ),
         ));
         Some(Self {
@@ -6946,13 +6818,13 @@ impl<const S: usize, const C: usize> PhaseFilters<S, C> {
     }
 }
 
-/// Immutable forward facts and initial frontier shared across both backward
-/// search strategies. Every abstract domain has its own precision/widening,
-/// but none is reconstructed when CountLimit triggers the cycle retry.
+/// Forward facts and original targets shared across the search passes.
 #[expect(clippy::struct_excessive_bools)]
 struct BkwPrepared<const s: usize, const c: usize> {
     pair_search: BlockWindowSearch<2>,
+    regular_result: OnceCell<Option<usize>>,
     wide_windows: OnceCell<Option<FiveCellWindows>>,
+    run_windows: OnceCell<Option<FiveCellWindows>>,
     crossing_contexts: Option<CrossingContexts>,
     configs: Configs,
     phase_filters: PhaseFilters<s, c>,
@@ -6982,11 +6854,8 @@ struct BkwPrepared<const s: usize, const c: usize> {
 // distinction between clearing a run and stopping inside it.
 // Monomorphized relation algebra retains each domain's native bit width.
 macro_rules! phase_relation_ops {
-    ($bits:ty, $size:expr, $identity:ident, $apply:ident,
-     $compose:ident, $apply_power:ident, $relation_power:ident, $traverse:ident) => {
-        fn $identity() -> [$bits; $size] {
-            core::array::from_fn(|index| 1 << index)
-        }
+    ($bits:ty, $size:expr, $apply:ident,
+     $compose:ident, $apply_power:ident, $traverse:ident) => {
         fn $apply(
             relation: &[$bits; $size],
             mut states: $bits,
@@ -7022,25 +6891,7 @@ macro_rules! phase_relation_ops {
             }
             states
         }
-        fn $relation_power(
-            mut relation: [$bits; $size],
-            mut count: usize,
-        ) -> [$bits; $size] {
-            let mut result = $identity();
-            while count != 0 {
-                if count & 1 != 0 {
-                    result = $compose(result, relation);
-                }
-                count >>= 1;
-                if count != 0 {
-                    relation = $compose(relation, relation);
-                }
-            }
-            result
-        }
-        // Pair transitions depend on the preceding color. Consuming the
-        // first copy makes subsequent copies stationary; runs also use this
-        // path to keep single-copy blocks free of matrix construction.
+        // After the first cell, all transitions within a run are identical.
         fn $traverse<const FIRST_COPY: bool>(
             span: &Span,
             mut states: $bits,
@@ -7049,46 +6900,28 @@ macro_rules! phase_relation_ops {
         ) -> ($bits, Color) {
             let mut previous = 0;
             for block in span.span.iter() {
-                let word = block.word();
-                let (mut minimum, step) = phase_repetitions(block);
+                let color = block.color;
+                let mut minimum = usize::from(block.count.minimum());
                 if FIRST_COPY {
-                    for &color in word {
-                        states = advance(previous, color, states);
-                        previous = color;
-                        if states == 0 {
-                            return (0, previous);
-                        }
+                    states = advance(previous, color, states);
+                    previous = color;
+                    if states == 0 {
+                        return (0, previous);
                     }
                     minimum -= 1;
-                    if minimum == 0 && step.is_none() {
+                    if minimum == 0 && !block.count.is_indef() {
                         continue;
                     }
                 }
-                let relation = if word.len() == 1 {
-                    let relation = cell(previous, word[0]);
-                    previous = word[0];
-                    relation
-                } else {
-                    let mut relation = $identity();
-                    for &color in word {
-                        relation =
-                            $compose(relation, cell(previous, color));
-                        previous = color;
-                    }
-                    relation
-                };
+                let relation = cell(previous, color);
+                previous = color;
                 states = $apply_power(relation, minimum, states);
                 if states == 0 {
                     return (0, previous);
                 }
-                if let Some(step) = step {
-                    let repeat = if step == 1 {
-                        relation
-                    } else {
-                        $relation_power(relation, step)
-                    };
+                if block.count.is_indef() {
                     loop {
-                        let next = states | $apply(&repeat, states);
+                        let next = states | $apply(&relation, states);
                         if next == states {
                             break;
                         }
@@ -7104,51 +6937,27 @@ macro_rules! phase_relation_ops {
 phase_relation_ops!(
     u8,
     8,
-    phase_identity,
     phase_apply,
     phase_compose,
     phase_apply_power,
-    phase_relation_power,
     phase_traverse
 );
 phase_relation_ops!(
     u16,
     9,
-    edge_phase_identity,
     edge_phase_apply,
     edge_phase_compose,
     edge_phase_apply_power,
-    edge_phase_relation_power,
     edge_phase_traverse
 );
 phase_relation_ops!(
     u64,
     41,
-    run_phase_identity,
     run_phase_apply,
     run_phase_compose,
     run_phase_apply_power,
-    run_phase_relation_power,
     run_phase_traverse
 );
-
-fn phase_repetitions(block: &Block) -> (usize, Option<usize>) {
-    match block {
-        Block::Run { count, .. } => {
-            let step = match count {
-                BlockCount::Exact(_) => None,
-                BlockCount::AtLeast(_) => Some(1),
-                BlockCount::Stride { step, .. } => {
-                    Some(usize::from(*step))
-                },
-            };
-            (usize::from(count.minimum()), step)
-        },
-        Block::Word { count, .. } => {
-            (count.minimum(), count.is_indef().then_some(1))
-        },
-    }
-}
 
 // Shared mechanics only: each domain keeps its own representation and budget.
 trait PhaseDomain: Copy + Eq + Hash {
@@ -7331,8 +7140,8 @@ impl<D: PhaseMatch> PhaseSlot<D> {
             self.sides[LEFT_SIDE].len() + self.sides[RIGHT_SIDE].len();
         // Small domains and small head slots avoid heap allocation. Larger
         // head slots retain a dynamically sized cache, never a truncated one.
-        if size <= 1024 {
-            self.compatible_cached(tape, &mut [0; 1024])
+        if size <= 0x0400 {
+            self.compatible_cached(tape, &mut [0; 0x0400])
         } else {
             self.compatible_cached(tape, &mut vec![0; size])
         }
@@ -7445,7 +7254,7 @@ impl<const P: usize> PhaseDomain for QuadPhaseSide<P> {
     }
 }
 
-const PHASE_SIDE_MAX_CONFIGS: usize = 8_192;
+const PHASE_SIDE_MAX_CONFIGS: usize = 0x2000;
 const PHASE_SIDE_NEXT: [u8; 6] = [1, 2, 3, 4, 5, 4];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -8773,7 +8582,7 @@ impl<const S: usize, const C: usize> QuadPhasePossible<S, C> {
             instrs,
             0,
             512,
-            1280,
+            0x0500,
             128,
             |slot: usize, sides: [RunOrderSide; 2]| {
                 let blanks = u8::from(sides[LEFT_SIDE].len == 0)
@@ -8868,7 +8677,7 @@ impl<const S: usize, const C: usize> QuadPhasePossible<S, C> {
         merged: bool,
     ) -> Self {
         Self::with_phases::<2>(
-            instrs, budget, modulus, merged, 1024, budget,
+            instrs, budget, modulus, merged, 0x0400, budget,
         )
     }
 
@@ -9001,60 +8810,31 @@ fn quad_phase_prefix_mask(span: &Span) -> u64 {
         if states[..3].iter().all(|&mask| mask == 0) {
             break;
         }
-        let word = block.word();
-        let (minimum, step) = match block {
-            Block::Run { count, .. } => {
-                let step = match count {
-                    BlockCount::Exact(_) => None,
-                    BlockCount::AtLeast(_) => Some(1),
-                    BlockCount::Stride { step, .. } => {
-                        Some(usize::from(*step))
-                    },
-                };
-                (usize::from(count.minimum()), step)
-            },
-            Block::Word { count, .. } => {
-                (count.minimum(), count.is_indef().then_some(1))
-            },
-        };
+        let color = usize::from(block.color);
         let mut next = [0, 0, 0, states[3]];
+        if color >= QUAD_PHASE_COLORS {
+            return states[3];
+        }
         for depth in 0..3 {
-            let remaining: usize = 3 - depth;
-            let threshold = remaining.div_ceil(word.len());
+            let remaining = 3 - depth;
+            let minimum =
+                usize::from(block.count.minimum()).min(remaining);
+            let limit = if block.count.is_indef() {
+                remaining
+            } else {
+                minimum
+            };
             let mut prefixes = states[depth];
             while prefixes != 0 {
-                let prefix = usize::try_from(prefixes.trailing_zeros())
-                    .expect("quad prefix fits usize");
+                let mut code =
+                    usize::try_from(prefixes.trailing_zeros())
+                        .expect("quad prefix fits usize");
                 prefixes &= prefixes - 1;
-                let mut copies = minimum;
-                loop {
-                    let take = if copies >= threshold {
-                        remaining
-                    } else {
-                        copies * word.len()
-                    };
-                    let mut code = prefix;
-                    let mut valid = true;
-                    for offset in 0..take {
-                        let color =
-                            usize::from(word[offset % word.len()]);
-                        if color >= QUAD_PHASE_COLORS {
-                            valid = false;
-                            break;
-                        }
-                        code = QUAD_PHASE_COLORS * code + color;
-                    }
-                    if valid {
+                for take in 1..=limit {
+                    code = QUAD_PHASE_COLORS * code + color;
+                    if take >= minimum {
                         next[depth + take] |= 1_u64 << code;
                     }
-                    if copies >= threshold {
-                        break;
-                    }
-                    let Some(step) = step else {
-                        break;
-                    };
-                    // Counts beyond the horizon have the same three cells.
-                    copies = threshold.min(copies + step);
                 }
             }
         }
@@ -9268,14 +9048,15 @@ where
             ),
         };
 
-    if let Some((contexts, ..)) = CrossingContexts::build::<
-        2,
-        false,
-        s,
-        c,
-    >(
-        instrs, 1, &win_possible, 640, 2048
-    ) {
+    if let Some((contexts, ..)) =
+        CrossingContexts::build::<2, false, s, c>(
+            instrs,
+            1,
+            &win_possible,
+            640,
+            0x0800,
+        )
+    {
         configs.retain(|cfg| contexts.allows(cfg.state, &cfg.tape));
         if configs.is_empty() {
             return None;
@@ -9287,14 +9068,15 @@ where
         }
     }
 
-    if let Some((contexts, ..)) = CrossingContexts::build::<
-        3,
-        false,
-        s,
-        c,
-    >(
-        instrs, 1, &win_possible, 640, 2048
-    ) {
+    if let Some((contexts, ..)) =
+        CrossingContexts::build::<3, false, s, c>(
+            instrs,
+            1,
+            &win_possible,
+            640,
+            0x0800,
+        )
+    {
         configs.retain(|cfg| contexts.allows(cfg.state, &cfg.tape));
         if configs.is_empty() {
             return None;
@@ -9620,7 +9402,9 @@ where
 
     Some(BkwPrepared {
         pair_search,
+        regular_result: OnceCell::new(),
         wide_windows: OnceCell::new(),
+        run_windows: OnceCell::new(),
         crossing_contexts: crossing_contexts.into_inner().flatten(),
         configs,
         phase_filters,
@@ -9658,11 +9442,35 @@ fn remember_tape(
     true
 }
 
-fn cant_reach_once<
-    const s: usize,
-    const c: usize,
-    const CYCLE_ANALYSIS: bool,
->(
+fn build_windows<const S: usize, const C: usize>(
+    prepared: &BkwPrepared<S, C>,
+    instrs: &BkwInstrs<S, C>,
+    large: bool,
+) -> Option<FiveCellWindows> {
+    FiveCellWindows::from_blank(
+        instrs,
+        if large { 0x0001_0000 } else { 0x0400 },
+        if large { 0x0008_0000 } else { 0x2000 },
+        |node| {
+            let [left, right] = &node.sides;
+            let near_left = usize::from(left[0]);
+            let near_right = usize::from(right[0]);
+            let rights = prepared.win_possible.right[node.state]
+                [node.scan][near_left];
+            (near_right >= 64 || rights & (1_u64 << near_right) != 0)
+                && prepared.radius2_possible.compatible(
+                    node.state,
+                    node.scan,
+                    near_left,
+                    near_right,
+                    Some(usize::from(left[1])),
+                    Some(usize::from(right[1])),
+                )
+        },
+    )
+}
+
+fn cant_reach_once<const s: usize, const c: usize>(
     prepared: &BkwPrepared<s, c>,
     steps: Steps,
     entrypoints: &Entrypoints,
@@ -9671,25 +9479,6 @@ fn cant_reach_once<
 ) -> BackwardResult {
     let mut configs = prepared.configs.clone();
     let mut blanks = get_blanks(&configs);
-
-    // In cycle mode, exact repeats are ordinary graph cycles and can be
-    // discarded immediately. Growing-count cycles are handled more narrowly:
-    // the retry records exact predecessor *edges* and only cuts an edge when
-    // that very edge would overflow a run after a long, stable recurrence.
-    // This overflow analysis never sees the ordinary-pass monochromatic
-    // stride widening; the retry starts from fresh exact targets. Compound-word
-    // widening is handled independently below.
-    let mut cycle_seen: Option<Dict<(State, u64), Vec<Tape>>> =
-        CYCLE_ANALYSIS.then(Dict::new);
-    let mut overflow_cycle_history = OverflowCycleHistory::default();
-    let mut run_spine_widening_history =
-        RunSpineWideningHistory::default();
-    let mut word_widening_history = WordWideningHistory::default();
-    let mut widening_active = false;
-
-    // Widened run/word states can recur even with unknown tape ends. Unlike the
-    // old hash-only blank-end shortcut, resolve collisions by exact equality.
-    let mut widened_seen: Dict<(State, u64), Vec<Tape>> = Dict::new();
 
     // Optional exact historical repeat filter, enabled only for `twostep`.
     // Exact Tape equality resolves hash collisions without relying on hash
@@ -9701,68 +9490,66 @@ fn cant_reach_once<
     let mut seen: Set<(State, u64)> = Set::new();
 
     for step in 1..=steps {
-        if let Some(cycle_seen) = &mut cycle_seen {
-            configs.retain(|Config { state, tape }| {
-                remember_tape(cycle_seen, *state, tape)
-            });
+        configs.retain(|Config { state, tape }| {
+            let blank_ends = tape.lspan.end == TapeEnd::Blanks
+                && tape.rspan.end == TapeEnd::Blanks;
+            !blank_ends || seen.insert((*state, tape.hash()))
+        });
+
+        // A narrow frontier can still accumulate unbounded stacks.
+        // Try saturation once per preparation, including across restarts.
+        let growing = prepared.regular_result.get().is_none()
+            && (configs.len() >= 32
+                || configs.iter().any(|config| {
+                    [&config.tape.lspan, &config.tape.rspan]
+                        .into_iter()
+                        .any(Span::needs_saturation)
+                }));
+        let large = prepared.run_windows.get().is_some()
+            || (growing
+                && !matches!(
+                    prepared.wide_windows.get(),
+                    Some(Some(_))
+                ));
+        let cache = if large {
+            &prepared.run_windows
         } else {
-            configs.retain(|Config { state, tape }| {
-                if widening_active
-                    && (tape.has_indef_word() || tape.has_stride_run())
-                {
-                    return remember_tape(
-                        &mut widened_seen,
-                        *state,
-                        tape,
-                    );
-                }
-
-                let blank_ends = tape.lspan.end == TapeEnd::Blanks
-                    && tape.rspan.end == TapeEnd::Blanks;
-
-                !blank_ends || seen.insert((*state, tape.hash()))
-            });
-        }
-
-        let cache = &prepared.wide_windows;
-        let activate = configs.len() >= 8 && cache.get().is_none();
-        let cached = if activate {
-            Some(cache.get_or_init(|| {
-                FiveCellWindows::from_blank(
-                    instrs,
-                    1024,
-                    8192,
-                    |node| {
-                        let [left, right] = &node.sides;
-                        let near_left = usize::from(left[0]);
-                        let near_right = usize::from(right[0]);
-                        let rights = prepared.win_possible.right
-                            [node.state][node.scan][near_left];
-                        (near_right >= 64
-                            || rights & (1_u64 << near_right) != 0)
-                            && prepared.radius2_possible.compatible(
-                                node.state,
-                                node.scan,
-                                near_left,
-                                near_right,
-                                Some(usize::from(left[1])),
-                                Some(usize::from(right[1])),
-                            )
-                    },
-                )
-            }))
-        } else {
-            cache.get()
+            &prepared.wide_windows
         };
+        let activate =
+            (large || configs.len() >= 8) && cache.get().is_none();
+        let cached =
+            if activate {
+                Some(cache.get_or_init(|| {
+                    build_windows(prepared, instrs, large)
+                }))
+            } else {
+                cache.get()
+            };
+        if growing
+            && let Some(size) =
+                prepared.regular_result.get_or_init(|| {
+                    regular_closure(
+                        instrs,
+                        &prepared.configs,
+                        cached.and_then(Option::as_ref),
+                    )
+                })
+        {
+            if cfg!(debug_assertions) {
+                println!("regular-closure | {step} | {size} nodes");
+            }
+            return Refuted(step);
+        }
         // A local check cannot recover constraints on ancestors that were
         // discarded before the table existed. Restart at the original targets
-        // with fresh widening and repeat histories so those branches are
+        // with a fresh repeat history so those branches are
         // rejected at their first incompatible configuration.
         //
         // The completed table is cached before this call. Consequently this
-        // recursion happens at most once, including across the cycle retry.
+        // recursion happens at most once.
         if activate && matches!(cached, Some(Some(_))) {
-            return cant_reach_once::<s, c, CYCLE_ANALYSIS>(
+            return cant_reach_once::<s, c>(
                 prepared,
                 steps,
                 entrypoints,
@@ -9775,8 +9562,8 @@ fn cant_reach_once<
         if step == 1
             && let Some(Some(windows)) = cached
         {
-            configs.retain(|config| {
-                windows.allows(config.state, &config.tape)
+            configs.retain_mut(|config| {
+                windows.refine(config.state, &mut config.tape)
             });
         }
 
@@ -9800,34 +9587,14 @@ fn cant_reach_once<
             _ => {},
         }
 
-        let mut stepped = match step_configs::<s, c, CYCLE_ANALYSIS>(
+        let mut stepped = match step_configs::<s, c>(
             valid_steps,
-            step,
-            &mut overflow_cycle_history,
             &mut blanks,
             prepared,
         ) {
             Err(err) => return err,
             Ok(stepped) => stepped,
         };
-
-        for config in &mut stepped {
-            // Preserve the pre-existing word-widening observation stream before
-            // changing any run count representation on this configuration.
-            let word_widened =
-                word_widening_history.widen(config, step);
-            let run_widened = !CYCLE_ANALYSIS
-                && run_spine_widening_history.widen(config, step);
-            if run_widened || word_widened {
-                widening_active = true;
-                #[cfg(debug_assertions)]
-                if run_widened {
-                    println!("run-widen | {config}");
-                } else {
-                    println!("word-widen | {config}");
-                }
-            }
-        }
 
         if let Some(exact_seen) = &mut exact_seen {
             stepped.retain(|config| {
@@ -10117,45 +9884,19 @@ fn window_color_parity_possible<const S: usize, const C: usize>(
     possible_vectors & required != 0
 }
 
-fn step_instrs<
-    const s: usize,
-    const c: usize,
-    const CYCLE_ANALYSIS: bool,
->(
+fn step_instrs<const s: usize, const c: usize>(
     instrs: impl IntoIterator<Item = Instr>,
     config: &Config,
-    step: Steps,
-    overflow_cycle_history: &mut OverflowCycleHistory,
     blanks: &mut BlankStates,
     prepared: &BkwPrepared<s, c>,
     stepped: &mut Configs,
 ) -> Result<(), BackwardResult> {
-    let wide_windows =
-        prepared.wide_windows.get().and_then(Option::as_ref);
+    let wide_windows = prepared
+        .run_windows
+        .get()
+        .or_else(|| prepared.wide_windows.get())
+        .and_then(Option::as_ref);
     for (color, shift, state) in instrs {
-        let instr = (color, shift, state);
-        let growth = CYCLE_ANALYSIS
-            .then(|| growth_edge_observation(config, instr))
-            .flatten();
-
-        if let Some((key, count)) = growth {
-            if count == Count::MAX {
-                if overflow_cycle_history.certifies(&key, step, count) {
-                    #[cfg(debug_assertions)]
-                    println!("cycle-cut | {config} via {instr:?}");
-                    continue;
-                }
-
-                return Err(CountLimit);
-            }
-
-            // Record the exact attempted edge, not merely children surviving
-            // later static filters. This is important for count-one splits of
-            // an indefinite run: such an auxiliary branch can hit the same
-            // overflowing push before its child would have been pruned.
-            overflow_cycle_history.observe(key, step, count);
-        }
-
         let mut tape = config.tape.clone();
         tape.backstep(shift, color)?;
 
@@ -10204,7 +9945,7 @@ fn step_instrs<
         }
 
         if wide_windows
-            .is_some_and(|windows| !windows.allows(state, &tape))
+            .is_some_and(|windows| !windows.refine(state, &mut tape))
         {
             continue;
         }
@@ -10278,14 +10019,8 @@ fn step_instrs<
     Ok(())
 }
 
-fn step_configs<
-    const s: usize,
-    const c: usize,
-    const CYCLE_ANALYSIS: bool,
->(
+fn step_configs<const s: usize, const c: usize>(
     configs: ValidatedSteps,
-    step: Steps,
-    overflow_cycle_history: &mut OverflowCycleHistory,
     blanks: &mut BlankStates,
     prepared: &BkwPrepared<s, c>,
 ) -> Result<Configs, BackwardResult> {
@@ -10301,11 +10036,9 @@ fn step_configs<
             let mut count_1 = config.clone();
             count_1.tape.lspan.set_head_to_one();
 
-            step_instrs::<s, c, CYCLE_ANALYSIS>(
+            step_instrs::<s, c>(
                 instrs.iter().copied().filter(|&(_, shift, _)| shift),
                 &count_1,
-                step,
-                overflow_cycle_history,
                 blanks,
                 prepared,
                 &mut stepped,
@@ -10316,22 +10049,18 @@ fn step_configs<
             let mut count_1 = config.clone();
             count_1.tape.rspan.set_head_to_one();
 
-            step_instrs::<s, c, CYCLE_ANALYSIS>(
+            step_instrs::<s, c>(
                 instrs.iter().copied().filter(|&(_, shift, _)| !shift),
                 &count_1,
-                step,
-                overflow_cycle_history,
                 blanks,
                 prepared,
                 &mut stepped,
             )?;
         }
 
-        step_instrs::<s, c, CYCLE_ANALYSIS>(
+        step_instrs::<s, c>(
             instrs,
             &config,
-            step,
-            overflow_cycle_history,
             blanks,
             prepared,
             &mut stepped,
@@ -12469,576 +12198,6 @@ impl fmt::Display for Config {
 
 /**************************************/
 
-// Multi-step repeated-word widening.  Unlike the single-transition spinout
-// path, this recognizes a recurring whole configuration skeleton whose one
-// compound block grows by a stable number of copies every stable number of
-// backward steps.  The recurrence is only a trigger: replacing one exact
-// `(word)^k` configuration by `(word)^m..` for m <= k is itself a sound
-// over-approximation, so a mistaken recurrence guess cannot create a false
-// refutation.
-/// Record at most one maximum per step and look for three equally spaced samples.
-fn growth_progression<T>(
-    samples: &mut Vec<(Steps, T)>,
-    step: Steps,
-    count: T,
-    keep: usize,
-    lookback: usize,
-) -> Option<(T, T)>
-where
-    T: Copy + Ord + core::ops::Sub<Output = T>,
-{
-    if let Some((last_step, last_count)) = samples.last_mut() {
-        if *last_step == step {
-            if count <= *last_count {
-                return None;
-            }
-            *last_count = count;
-        } else {
-            if *last_count == count {
-                return None;
-            }
-            samples.push((step, count));
-        }
-    } else {
-        samples.push((step, count));
-    }
-    if samples.len() > keep {
-        samples.remove(0);
-    }
-    let (_, previous) = samples.split_last()?;
-    for &(prev_step, prev_count) in previous.iter().rev().take(lookback)
-    {
-        if prev_step >= step || prev_count >= count {
-            continue;
-        }
-        let stride = count - prev_count;
-        if prev_count <= stride {
-            continue;
-        }
-        if let Some(first_step) =
-            prev_step.checked_sub(step - prev_step)
-        {
-            let minimum = prev_count - stride;
-            if previous.contains(&(first_step, minimum)) {
-                return Some((minimum, stride));
-            }
-        }
-    }
-    None
-}
-
-const WORD_WIDEN_KEEP: usize = 12;
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct WordGrowthKey {
-    state: State,
-    scan: Color,
-    side: Side,
-    position: usize,
-    l_end: EndSig,
-    r_end: EndSig,
-    left: Vec<BlockSig>,
-    right: Vec<BlockSig>,
-}
-
-#[derive(Default)]
-struct WordGrowthObservations {
-    samples: Vec<(Steps, usize)>,
-    widened_min: Option<usize>,
-}
-
-#[derive(Default)]
-struct WordWideningHistory {
-    entries: Dict<WordGrowthKey, WordGrowthObservations>,
-}
-
-impl WordWideningHistory {
-    fn skeleton(span: &Span) -> Vec<BlockSig> {
-        let mut sig = span_runs(span);
-        for block in &mut sig {
-            if let BlockSig::Word { count, indef, .. } = block
-                && !*indef
-            {
-                *count = 0;
-            }
-        }
-        sig
-    }
-
-    fn threshold(
-        &mut self,
-        key: WordGrowthKey,
-        step: Steps,
-        count: usize,
-    ) -> Option<usize> {
-        let entry = self.entries.entry(key).or_default();
-        if let Some(minimum) = entry.widened_min {
-            return (count >= minimum).then_some(minimum);
-        }
-
-        let (minimum, _) = growth_progression(
-            &mut entry.samples,
-            step,
-            count,
-            WORD_WIDEN_KEEP,
-            8,
-        )?;
-        entry.widened_min = Some(minimum);
-        Some(minimum)
-    }
-
-    fn widen(&mut self, config: &mut Config, step: Steps) -> bool {
-        // Keep the common non-periodic path allocation-free. Only after an
-        // exact compound block exists do we build the structural signatures.
-        let mut candidates = Vec::new();
-        for (side, span) in [
-            (Side::Left, &config.tape.lspan),
-            (Side::Right, &config.tape.rspan),
-        ] {
-            for (position, block) in span.span.iter().enumerate() {
-                let Block::Word {
-                    word,
-                    count: WordCount::Exact(count),
-                } = block
-                else {
-                    continue;
-                };
-                if word.len() > 1 {
-                    candidates.push((side, position, *count));
-                }
-            }
-        }
-
-        if candidates.is_empty() {
-            return false;
-        }
-
-        let left = Self::skeleton(&config.tape.lspan);
-        let right = Self::skeleton(&config.tape.rspan);
-        let l_end = EndSig::from_end(&config.tape.lspan.end);
-        let r_end = EndSig::from_end(&config.tape.rspan.end);
-
-        let mut changed = false;
-        for (side, position, count) in candidates {
-            let key = WordGrowthKey {
-                state: config.state,
-                scan: config.tape.scan,
-                side,
-                position,
-                l_end,
-                r_end,
-                left: left.clone(),
-                right: right.clone(),
-            };
-
-            let Some(minimum) = self.threshold(key, step, count) else {
-                continue;
-            };
-
-            let span = if side == Side::Left {
-                &mut config.tape.lspan
-            } else {
-                &mut config.tape.rspan
-            };
-            let physical = span.span.len() - 1 - position;
-            let Some(Block::Word { count, .. }) =
-                span.span.blocks.get_mut(physical)
-            else {
-                continue;
-            };
-
-            if matches!(count, WordCount::Exact(exact) if *exact >= minimum)
-            {
-                *count = WordCount::AtLeast(minimum);
-                changed = true;
-            }
-        }
-
-        if changed {
-            config.tape.lspan.span.normalize_boundary();
-            config.tape.rspan.span.normalize_boundary();
-        }
-        changed
-    }
-}
-
-// Multi-step widening for a recurring monochromatic run.  This is the
-// single-color counterpart of WordWideningHistory, but it retains the observed
-// count stride instead of widening to an arbitrary lower bound.  For example,
-// exact counts 1,3,5 become {1+2k}; 2,4,6 become {2+2k}.
-//
-// As with word widening, recurrence detection is only a trigger.  Replacing an
-// exact count by any arithmetic progression containing that count is a sound
-// over-approximation, so an accidental recurrence match can only weaken later
-// pruning, never create a false refutation.
-const RUN_SPINE_WIDEN_KEEP: usize = 16;
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct RunSpineGrowthKey {
-    state: State,
-    scan: Color,
-    side: Side,
-    skeleton: u64,
-}
-
-#[derive(Default)]
-struct RunSpineGrowthObservations {
-    samples: Vec<(Steps, Count)>,
-    widened: Option<(Count, Count)>, // (minimum, stride)
-}
-
-#[derive(Default)]
-struct RunSpineWideningHistory {
-    entries: Dict<RunSpineGrowthKey, RunSpineGrowthObservations>,
-}
-
-impl RunSpineWideningHistory {
-    fn key(config: &Config, side: Side) -> RunSpineGrowthKey {
-        fn hash_span(
-            span: &Span,
-            wildcard_near_run: bool,
-            h: &mut AHasher,
-        ) {
-            span.end.hash(h);
-            span.span.len().hash(h);
-            for (position, block) in span.span.iter().enumerate() {
-                if wildcard_near_run && position == 0 {
-                    let Block::Run { color, .. } = block else {
-                        unreachable!(
-                            "run-spine candidate must be a run"
-                        )
-                    };
-                    // A distinct tag plus the run color preserves the complete
-                    // skeleton while forgetting only this run's count/domain.
-                    0xA5_u8.hash(h);
-                    color.hash(h);
-                } else {
-                    block.hash(h);
-                }
-            }
-        }
-
-        let mut h = AHasher::default();
-        match side {
-            Side::Left => {
-                hash_span(&config.tape.lspan, true, &mut h);
-                hash_span(&config.tape.rspan, false, &mut h);
-            },
-            Side::Right => {
-                hash_span(&config.tape.lspan, false, &mut h);
-                hash_span(&config.tape.rspan, true, &mut h);
-            },
-        }
-
-        RunSpineGrowthKey {
-            state: config.state,
-            scan: config.tape.scan,
-            side,
-            skeleton: h.finish(),
-        }
-    }
-
-    fn threshold(
-        &mut self,
-        key: RunSpineGrowthKey,
-        step: Steps,
-        count: BlockCount,
-    ) -> Option<(Count, Count)> {
-        let entry = self.entries.entry(key).or_default();
-
-        if let Some((minimum, stride)) = entry.widened {
-            return count
-                .covered_by_stride(minimum, stride)
-                .then_some((minimum, stride));
-        }
-
-        let BlockCount::Exact(count) = count else {
-            return None;
-        };
-
-        entry.widened = growth_progression(
-            &mut entry.samples,
-            step,
-            count,
-            RUN_SPINE_WIDEN_KEEP,
-            12,
-        );
-        entry.widened
-    }
-
-    fn widen(&mut self, config: &mut Config, step: Steps) -> bool {
-        let mut changed = false;
-
-        for side in [Side::Left, Side::Right] {
-            let count = {
-                let span = if side == Side::Left {
-                    &config.tape.lspan
-                } else {
-                    &config.tape.rspan
-                };
-                let Some(Block::Run { count, .. }) = span.span.first()
-                else {
-                    continue;
-                };
-                if !matches!(
-                    *count,
-                    BlockCount::Exact(_) | BlockCount::Stride { .. }
-                ) {
-                    continue;
-                }
-                *count
-            };
-
-            let key = Self::key(config, side);
-            let Some((minimum, stride)) =
-                self.threshold(key, step, count)
-            else {
-                continue;
-            };
-
-            let span = if side == Side::Left {
-                &mut config.tape.lspan
-            } else {
-                &mut config.tape.rspan
-            };
-            let Some(Block::Run { count, .. }) = span.span.first_mut()
-            else {
-                continue;
-            };
-
-            let widened = BlockCount::stride(minimum, stride);
-            if *count != widened
-                && (*count).covered_by_stride(minimum, stride)
-            {
-                *count = widened;
-                changed = true;
-            }
-        }
-
-        changed
-    }
-}
-
-// Expensive single-color growing-edge history used only after the ordinary
-// pass has actually reached CountLimit. This mechanism never widens those run
-// counts. Instead, it remembers exact predecessor edges that increase the near
-// side. If that same edge reaches u8::MAX after recurring with a stable
-// (step,count) period, only the overflowing edge is cut; sibling exits and
-// unrelated frontier branches remain live.
-const OVERFLOW_CYCLE_MIN_PRIOR: usize = 6;
-const OVERFLOW_CYCLE_KEEP: usize = 96;
-
-#[derive(Default)]
-struct OverflowCycleHistory {
-    edges: Dict<GrowthEdgeKey, Vec<(Steps, Count)>>,
-}
-
-impl OverflowCycleHistory {
-    fn observe(
-        &mut self,
-        key: GrowthEdgeKey,
-        step: Steps,
-        count: Count,
-    ) {
-        let obs = self.edges.entry(key).or_default();
-        let pair = (step, count);
-        if obs.contains(&pair) {
-            return;
-        }
-
-        obs.push(pair);
-        if obs.len() > OVERFLOW_CYCLE_KEEP {
-            obs.remove(0);
-        }
-    }
-
-    fn certifies(
-        &self,
-        key: &GrowthEdgeKey,
-        step: Steps,
-        count: Count,
-    ) -> bool {
-        let Some(obs) = self.edges.get(key) else {
-            return false;
-        };
-
-        // The current overflowing parent is the newest point. Infer a
-        // candidate macro-period from a previous occurrence of the same exact
-        // edge skeleton, then demand several earlier occurrences at exactly
-        // that step/count spacing. This is deliberately much stronger than
-        // "the count got large": overflow merely triggers the check.
-        for &(prev_step, prev_count) in obs.iter().rev().take(32) {
-            if prev_step >= step || prev_count >= count {
-                continue;
-            }
-
-            let period = step - prev_step;
-            let delta = count - prev_count;
-            if period == 0 || delta == 0 {
-                continue;
-            }
-
-            let mut want_step = prev_step;
-            let mut want_count = prev_count;
-            let mut prior = 1;
-
-            while prior < OVERFLOW_CYCLE_MIN_PRIOR {
-                let Some(next_step) = want_step.checked_sub(period)
-                else {
-                    break;
-                };
-                let Some(next_count) = want_count.checked_sub(delta)
-                else {
-                    break;
-                };
-
-                if !obs.contains(&(next_step, next_count)) {
-                    break;
-                }
-
-                want_step = next_step;
-                want_count = next_count;
-                prior += 1;
-            }
-
-            if prior >= OVERFLOW_CYCLE_MIN_PRIOR {
-                return true;
-            }
-        }
-
-        false
-    }
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct GrowthEdgeKey {
-    state: State,
-    scan: Color,
-    read: Color,
-    shift: Shift,
-    prev_state: State,
-    grow_side: Side,
-    l_end: EndSig,
-    r_end: EndSig,
-    left: Vec<BlockSig>,
-    right: Vec<BlockSig>,
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum BlockSig {
-    Run {
-        color: Color,
-        count: usize,
-        indef: bool,
-        stride: Option<Count>,
-    },
-    Word {
-        word: BlockWord,
-        count: usize,
-        indef: bool,
-    },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum EndSig {
-    Blanks,
-    Unknown,
-}
-
-impl EndSig {
-    const fn from_end(end: &TapeEnd) -> Self {
-        match end {
-            TapeEnd::Blanks => Self::Blanks,
-            TapeEnd::Unknown => Self::Unknown,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Side {
-    Left,
-    Right,
-}
-
-fn span_runs(span: &Span) -> Vec<BlockSig> {
-    span.span
-        .iter()
-        .map(|block| match block {
-            Block::Run { color, count } => BlockSig::Run {
-                color: *color,
-                count: usize::from(count.minimum()),
-                indef: count.is_indef(),
-                stride: count.stride_step(),
-            },
-            Block::Word { word, count } => BlockSig::Word {
-                word: Arc::clone(word),
-                count: count.minimum(),
-                indef: count.is_indef(),
-            },
-        })
-        .collect()
-}
-
-fn growth_edge_observation(
-    config: &Config,
-    instr: Instr,
-) -> Option<(GrowthEdgeKey, Count)> {
-    let (read, shift, prev_state) = instr;
-    let tape = &config.tape;
-    let (grow_side, push) = if shift {
-        (Side::Right, &tape.rspan)
-    } else {
-        (Side::Left, &tape.lspan)
-    };
-
-    let block = push.span.first()?;
-    let (color, block_count) = block.run()?;
-    if color != tape.scan {
-        return None;
-    }
-
-    let count = block_count.minimum();
-    let mut left = span_runs(&tape.lspan);
-    let mut right = span_runs(&tape.rspan);
-    let grow = match grow_side {
-        Side::Left => &mut left,
-        Side::Right => &mut right,
-    };
-
-    // `SpanT::iter()` is near-to-far, so the run merged by push_single is the
-    // first run. Zero is only a wildcard in this key; real runs are nonzero.
-    #[expect(clippy::unwrap_in_result)]
-    let nearest = grow.first_mut().unwrap();
-    let BlockSig::Run {
-        color,
-        count: signature_count,
-        ..
-    } = nearest
-    else {
-        unreachable!("single-color growth edge must start with a run")
-    };
-    debug_assert_eq!(*color, tape.scan);
-    *signature_count = 0;
-
-    Some((
-        GrowthEdgeKey {
-            state: config.state,
-            scan: tape.scan,
-            read,
-            shift,
-            prev_state,
-            grow_side,
-            l_end: EndSig::from_end(&tape.lspan.end),
-            r_end: EndSig::from_end(&tape.rspan.end),
-            left,
-            right,
-        },
-        count,
-    ))
-}
-
-/**************************************/
-
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum TapeEnd {
     Blanks,
@@ -13057,10 +12216,6 @@ type Count = u8;
 enum BlockCount {
     Exact(Count),
     AtLeast(Count),
-    // Arithmetic-progression widening for a recurring monochromatic spine.
-    // Denotes exactly { min + k * step | k >= 0 }. `step` is always >= 2;
-    // step 1 canonicalizes to AtLeast(min).
-    Stride { min: Count, step: Count },
 }
 
 impl BlockCount {
@@ -13074,20 +12229,9 @@ impl BlockCount {
         Self::AtLeast(count)
     }
 
-    const fn stride(min: Count, step: Count) -> Self {
-        debug_assert!(min > 0);
-        debug_assert!(step > 0);
-        if step == 1 {
-            Self::AtLeast(min)
-        } else {
-            Self::Stride { min, step }
-        }
-    }
-
     const fn minimum(self) -> Count {
         match self {
             Self::Exact(count) | Self::AtLeast(count) => count,
-            Self::Stride { min, .. } => min,
         }
     }
 
@@ -13096,43 +12240,11 @@ impl BlockCount {
     }
 
     const fn is_indef(self) -> bool {
-        matches!(self, Self::AtLeast(_) | Self::Stride { .. })
+        matches!(self, Self::AtLeast(_))
     }
 
     const fn can_be_one(self) -> bool {
-        matches!(self, Self::AtLeast(1) | Self::Stride { min: 1, .. })
-    }
-
-    const fn stride_step(self) -> Option<Count> {
-        match self {
-            Self::Stride { step, .. } => Some(step),
-            _ => None,
-        }
-    }
-
-    const fn parity_variable(self) -> bool {
-        match self {
-            Self::Exact(_) => false,
-            Self::AtLeast(_) => true,
-            Self::Stride { step, .. } => step & 1 != 0,
-        }
-    }
-
-    const fn covered_by_stride(self, min: Count, step: Count) -> bool {
-        match self {
-            Self::Exact(count) => {
-                count >= min && (count - min).is_multiple_of(step)
-            },
-            Self::Stride {
-                min: own_min,
-                step: own_step,
-            } => {
-                own_min >= min
-                    && (own_min - min).is_multiple_of(step)
-                    && own_step % step == 0
-            },
-            Self::AtLeast(count) => step == 1 && count >= min,
-        }
+        matches!(self, Self::AtLeast(1))
     }
 
     fn add_exact(&mut self, add: Count) -> Result<(), BackwardResult> {
@@ -13143,10 +12255,6 @@ impl BlockCount {
             },
             Self::AtLeast(count) => {
                 Self::AtLeast(count.checked_add(add).ok_or(CountLimit)?)
-            },
-            Self::Stride { min, step } => Self::Stride {
-                min: min.checked_add(add).ok_or(CountLimit)?,
-                step,
             },
         };
         Ok(())
@@ -13159,8 +12267,6 @@ impl BlockCount {
         debug_assert!(add > 0);
         let count =
             self.minimum().checked_add(add).ok_or(CountLimit)?;
-        // Adding an arbitrary lower-bounded number of same-color cells erases
-        // any congruence information carried by a Stride run.
         *self = Self::AtLeast(count);
         Ok(())
     }
@@ -13169,8 +12275,6 @@ impl BlockCount {
     ///
     /// `AtLeast(1)` is used only on the residual branch where the concrete
     /// run had length at least two, so its residual is again `AtLeast(1)`.
-    /// For `Stride { min: 1 }`, step_configs likewise explores the exact-one
-    /// branch separately; the residual progression therefore starts at step.
     const fn decrement_after_pull(&mut self) {
         *self = match *self {
             Self::Exact(count) => {
@@ -13179,271 +12283,57 @@ impl BlockCount {
             },
             Self::AtLeast(1) => Self::AtLeast(1),
             Self::AtLeast(count) => Self::AtLeast(count - 1),
-            Self::Stride { min: 1, step } => {
-                Self::Stride { min: step, step }
-            },
-            Self::Stride { min, step } => {
-                Self::Stride { min: min - 1, step }
-            },
         };
     }
 }
 
-/// Copy count for a repeated compound word.  `AtLeast(n)` is the word-level
-/// counterpart of an indefinite monochromatic run: it denotes any finite
-/// number of complete copies greater than or equal to `n`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum WordCount {
-    Exact(usize),
-    AtLeast(usize),
-}
-
-impl WordCount {
-    const fn exact(count: usize) -> Self {
-        debug_assert!(count > 0);
-        Self::Exact(count)
-    }
-
-    const fn at_least(count: usize) -> Self {
-        debug_assert!(count > 0);
-        Self::AtLeast(count)
-    }
-
-    const fn minimum(self) -> usize {
-        match self {
-            Self::Exact(count) | Self::AtLeast(count) => count,
-        }
-    }
-
-    const fn is_indef(self) -> bool {
-        matches!(self, Self::AtLeast(_))
-    }
-
-    const fn can_be_one(self) -> bool {
-        matches!(self, Self::AtLeast(1))
-    }
-
-    const fn exact_copies(self) -> Option<usize> {
-        match self {
-            Self::Exact(count) => Some(count),
-            Self::AtLeast(_) => None,
-        }
-    }
-
-    /// Merge adjacent copies of the same periodic word.  If either side was
-    /// widened, retain its established lower bound instead of strengthening it
-    /// with newly materialized exact copies.  This is a deliberate widening:
-    /// it is a sound superset and makes the abstract macro-cycle stable.
-    fn merge(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Exact(left), Self::Exact(right)) => Self::Exact(
-                left.checked_add(right)
-                    .expect("BKW word count overflow"),
-            ),
-            (Self::AtLeast(min), Self::Exact(_))
-            | (Self::Exact(_), Self::AtLeast(min)) => {
-                Self::AtLeast(min)
-            },
-            (Self::AtLeast(left), Self::AtLeast(right)) => {
-                Self::AtLeast(left.min(right))
-            },
-        }
-    }
-}
-
-const BKW_REBALANCE_WINDOW: usize = 64;
-const BKW_MAX_PATTERN: usize = 16;
-const BKW_MIN_PATTERN_REPEATS: usize = 3;
-
-type BlockWord = Arc<[Color]>;
-
-fn bkw_primitive_word(word: &[Color]) -> (&[Color], usize) {
-    for width in 1..=word.len() / 2 {
-        if !word.len().is_multiple_of(width) {
-            continue;
-        }
-
-        let root = &word[..width];
-        if word.chunks_exact(width).all(|chunk| chunk == root) {
-            return (root, word.len() / width);
-        }
-    }
-
-    (word, 1)
-}
-
-/// One exact/indefinite monochromatic run, or a repeated short word.
-///
-/// `Run` retains the original BKW semantics. `Word` uses the same exact versus
-/// at-least distinction at copy granularity; symbols inside the primitive word
-/// are stored from the head outward. This lets multi-step periodic growth reach
-/// a finite abstract state such as `(1 2)^3..` instead of an unbounded ladder.
 #[derive(Clone, PartialEq, Eq, Hash)]
-enum Block {
-    Run { color: Color, count: BlockCount },
-    Word { word: BlockWord, count: WordCount },
+struct Block {
+    color: Color,
+    count: BlockCount,
 }
 
 impl Block {
     const fn exact(color: Color, count: Count) -> Self {
-        Self::Run {
+        Self {
             color,
             count: BlockCount::exact(count),
         }
     }
 
     const fn at_least(color: Color, count: Count) -> Self {
-        Self::Run {
+        Self {
             color,
             count: BlockCount::at_least(count),
         }
     }
 
-    fn exact_word(word: &[Color], copies: usize) -> Self {
-        debug_assert_ne!(word, []);
-        debug_assert!(copies > 0);
-
-        let (root, factor) = bkw_primitive_word(word);
-        let copies = copies
-            .checked_mul(factor)
-            .expect("BKW word copy count overflow");
-
-        if root.len() == 1 && copies <= usize::from(Count::MAX) {
-            #[expect(clippy::cast_possible_truncation)]
-            return Self::exact(root[0], copies as Count);
-        }
-
-        Self::Word {
-            word: BlockWord::from(root.to_vec()),
-            count: WordCount::exact(copies),
-        }
+    const fn first_color(&self) -> Color {
+        self.color
     }
 
-    fn at_least_word(word: &[Color], copies: usize) -> Self {
-        debug_assert_ne!(word, []);
-        debug_assert!(copies > 0);
-
-        let (root, factor) = bkw_primitive_word(word);
-        let copies = copies
-            .checked_mul(factor)
-            .expect("BKW word copy count overflow");
-
-        if root.len() == 1 && copies <= usize::from(Count::MAX) {
-            #[expect(clippy::cast_possible_truncation)]
-            return Self::at_least(root[0], copies as Count);
-        }
-
-        Self::Word {
-            word: BlockWord::from(root.to_vec()),
-            count: WordCount::at_least(copies),
-        }
+    const fn blank(&self) -> bool {
+        self.color == 0
     }
 
-    const fn run(&self) -> Option<(Color, BlockCount)> {
-        match self {
-            Self::Run { color, count } => Some((*color, *count)),
-            Self::Word { .. } => None,
-        }
-    }
-
-    fn word(&self) -> &[Color] {
-        match self {
-            Self::Run { color, .. } => core::slice::from_ref(color),
-            Self::Word { word, .. } => word,
-        }
-    }
-
-    const fn exact_copies(&self) -> Option<usize> {
-        match self {
-            Self::Run {
-                count: BlockCount::Exact(count),
-                ..
-            } => Some(*count as usize),
-            Self::Run {
-                count:
-                    BlockCount::AtLeast(_) | BlockCount::Stride { .. },
-                ..
-            } => None,
-            Self::Word { count, .. } => count.exact_copies(),
-        }
-    }
-
-    const fn can_be_one(&self) -> bool {
-        match self {
-            Self::Run { count, .. } => count.can_be_one(),
-            Self::Word { count, .. } => count.can_be_one(),
-        }
-    }
-
-    fn first_color(&self) -> Color {
-        self.word()[0]
-    }
-
-    fn width(&self) -> usize {
-        self.word().len()
-    }
-
-    fn blank(&self) -> bool {
-        self.word().iter().all(|&color| color == 0)
-    }
-
-    fn contains_nonblank(&self) -> bool {
-        self.word().iter().any(|&color| color != 0)
-    }
-
-    fn total_exact_cells(&self) -> Option<usize> {
-        self.width().checked_mul(self.exact_copies()?)
-    }
-
-    fn display(&self, reverse: bool) -> String {
-        match self {
-            Self::Run { color, count } => match count {
-                BlockCount::Exact(1) => color.to_string(),
-                BlockCount::Exact(count) => format!("{color}^{count}"),
-                BlockCount::AtLeast(1) => format!("{color}.."),
-                BlockCount::AtLeast(count) => {
-                    format!("{color}^{count}..")
-                },
-                BlockCount::Stride { min, step } => {
-                    format!("{color}^({min}+{step}k)")
-                },
-            },
-            Self::Word { word, count } => {
-                let symbols = if reverse {
-                    word.iter()
-                        .rev()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                } else {
-                    word.iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                };
-                let shown = format!("({})", symbols.join(" "));
-                match count {
-                    WordCount::Exact(1) => shown,
-                    WordCount::Exact(count) => {
-                        format!("{shown}^{count}")
-                    },
-                    WordCount::AtLeast(1) => format!("{shown}.."),
-                    WordCount::AtLeast(count) => {
-                        format!("{shown}^{count}..")
-                    },
-                }
-            },
-        }
+    const fn contains_nonblank(&self) -> bool {
+        self.color != 0
     }
 }
 
 impl fmt::Display for Block {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", self.display(false))
+        let color = self.color;
+        match self.count {
+            BlockCount::Exact(1) => write!(f, "{color}"),
+            BlockCount::Exact(n) => write!(f, "{color}^{n}"),
+            BlockCount::AtLeast(1) => write!(f, "{color}.."),
+            BlockCount::AtLeast(n) => write!(f, "{color}^{n}.."),
+        }
     }
 }
 
-/// Minimal near-head span implementation for BKW. Storage matches the shared
-/// tape span: farthest block first, nearest block last. Compound block words
-/// themselves are stored in near-to-far order.
+/// Consecutive runs have distinct colors. The nearest run is last.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct SpanT {
     blocks: Vec<Block>,
@@ -13474,16 +12364,12 @@ impl SpanT {
         self.blocks.last_mut()
     }
 
-    fn pop_block(&mut self) -> Block {
-        self.blocks.pop().unwrap()
-    }
-
     fn push_exact(
         &mut self,
         color: Color,
         count: Count,
     ) -> Result<(), BackwardResult> {
-        if let Some(Block::Run {
+        if let Some(Block {
             color: near_color,
             count: near_count,
         }) = self.first_mut()
@@ -13501,7 +12387,7 @@ impl SpanT {
         color: Color,
         count: Count,
     ) -> Result<(), BackwardResult> {
-        if let Some(Block::Run {
+        if let Some(Block {
             color: near_color,
             count: near_count,
         }) = self.first_mut()
@@ -13519,369 +12405,23 @@ impl SpanT {
         &mut self,
         block: &Block,
     ) -> Result<(), BackwardResult> {
-        match block {
-            Block::Run { color, count } => match count {
-                BlockCount::Exact(count) => {
-                    self.push_exact(*color, *count)
-                },
-                BlockCount::AtLeast(count) => {
-                    self.push_at_least(*color, *count)
-                },
-                BlockCount::Stride { .. } => {
-                    self.blocks.push(block.clone());
-                    Ok(())
-                },
+        match block.count {
+            BlockCount::Exact(n) => self.push_exact(block.color, n),
+            BlockCount::AtLeast(n) => {
+                self.push_at_least(block.color, n)
             },
-            Block::Word { .. } => {
-                self.blocks.push(block.clone());
-                Ok(())
-            },
-        }
-    }
-
-    /// Copy up to the rebalance window of exact cells from the head outward.
-    /// An `AtLeast` run is a semantic boundary: periodic structure must never
-    /// be inferred through an unknown amount of tape.
-    fn boundary_cells(
-        &self,
-        cells: &mut [Color; BKW_REBALANCE_WINDOW],
-    ) -> usize {
-        let mut size = 0;
-
-        for block in self.iter() {
-            let Some(copies) = block.exact_copies() else {
-                break;
-            };
-
-            let word = block.word();
-            let total = word.len().saturating_mul(copies);
-            let take = total.min(BKW_REBALANCE_WINDOW - size);
-
-            for offset in 0..take {
-                cells[size + offset] = word[offset % word.len()];
-            }
-            size += take;
-
-            if take < total || size == BKW_REBALANCE_WINDOW {
-                break;
-            }
-        }
-
-        size
-    }
-
-    fn best_boundary_repeat(
-        &self,
-    ) -> Option<(Vec<Color>, usize, usize)> {
-        let mut cells = [0; BKW_REBALANCE_WINDOW];
-        let size = self.boundary_cells(&mut cells);
-        let mut best: Option<(usize, usize, usize)> = None;
-
-        for width in
-            2..=BKW_MAX_PATTERN.min(size / BKW_MIN_PATTERN_REPEATS)
-        {
-            let word = &cells[..width];
-            let mut copies = 1;
-
-            while (copies + 1) * width <= size
-                && &cells[copies * width..(copies + 1) * width] == word
-            {
-                copies += 1;
-            }
-
-            if copies < BKW_MIN_PATTERN_REPEATS {
-                continue;
-            }
-
-            let (root, factor) = bkw_primitive_word(word);
-            if root.len() == 1 {
-                continue;
-            }
-
-            let root_copies = copies * factor;
-            let covered = width * copies;
-            let root_width = root.len();
-            let replace = best.is_none_or(
-                |(best_width, best_copies, best_covered)| {
-                    root_copies > best_copies
-                        || (root_copies == best_copies
-                            && covered > best_covered)
-                        || (root_copies == best_copies
-                            && covered == best_covered
-                            && root_width < best_width)
-                },
-            );
-
-            if replace {
-                best = Some((root_width, root_copies, covered));
-            }
-        }
-
-        best.map(|(width, copies, covered)| {
-            (cells[..width].to_vec(), copies, covered)
-        })
-    }
-
-    /// Remove exactly `cells` known cells from the near end. The caller only
-    /// supplies a prefix returned by `boundary_cells`, so no `AtLeast` block is
-    /// ever consumed here.
-    fn consume_near_exact_cells(&mut self, mut cells: usize) {
-        while cells != 0 {
-            let block = self.pop_block();
-            let total = block
-                .total_exact_cells()
-                .expect("rebalance cannot consume an indefinite run");
-
-            if cells >= total {
-                cells -= total;
-                continue;
-            }
-
-            #[expect(clippy::match_same_arms)]
-            match block {
-                Block::Run {
-                    color,
-                    count: BlockCount::Exact(count),
-                } => {
-                    debug_assert!(cells < usize::from(count));
-                    #[expect(clippy::cast_possible_truncation)]
-                    self.blocks.push(Block::exact(
-                        color,
-                        count - cells as Count,
-                    ));
-                },
-                Block::Word {
-                    word,
-                    count: WordCount::Exact(count),
-                } => {
-                    let width = word.len();
-                    let whole = cells / width;
-                    let offset = cells % width;
-                    let mut remaining = count - whole;
-
-                    if offset != 0 {
-                        remaining -= 1;
-                    }
-
-                    if remaining != 0 {
-                        self.blocks.push(Block::Word {
-                            word: Arc::clone(&word),
-                            count: WordCount::exact(remaining),
-                        });
-                    }
-                    if offset != 0 {
-                        self.blocks.push(Block::exact_word(
-                            &word[offset..],
-                            1,
-                        ));
-                    }
-                },
-                Block::Word {
-                    count: WordCount::AtLeast(_),
-                    ..
-                } => unreachable!(),
-                Block::Run {
-                    count:
-                        BlockCount::AtLeast(_) | BlockCount::Stride { .. },
-                    ..
-                } => unreachable!(),
-            }
-
-            cells = 0;
-        }
-    }
-
-    fn merge_near_equal_words(&mut self) {
-        while self.blocks.len() >= 2 {
-            let near = self.blocks.len() - 1;
-            let far = near - 1;
-
-            let merge = match (&self.blocks[far], &self.blocks[near]) {
-                (
-                    Block::Word {
-                        word: far_word,
-                        count: far_count,
-                    },
-                    Block::Word {
-                        word: near_word,
-                        count: near_count,
-                    },
-                ) if far_word == near_word => Some(Block::Word {
-                    word: Arc::clone(far_word),
-                    count: far_count.merge(*near_count),
-                }),
-                _ => None,
-            };
-
-            let Some(merged) = merge else {
-                break;
-            };
-
-            self.blocks.pop();
-            self.blocks.pop();
-            self.blocks.push(merged);
-        }
-    }
-
-    fn discover_boundary(&mut self) -> bool {
-        if self.blocks.len() < 2 {
-            return false;
-        }
-
-        let Some((word, copies, covered)) = self.best_boundary_repeat()
-        else {
-            return false;
-        };
-
-        if self.first().is_some_and(|block| {
-            matches!(
-                block,
-                Block::Word { word: near_word, .. }
-                    if near_word.as_ref() == word.as_slice()
-            )
-        }) {
-            return false;
-        }
-
-        self.consume_near_exact_cells(covered);
-        self.blocks.push(Block::exact_word(&word, copies));
-        self.merge_near_equal_words();
-        true
-    }
-
-    fn absorb_exact_prefix_into_indef_word(&mut self) -> bool {
-        let Some((position, word)) =
-            self.iter().enumerate().find_map(|(position, block)| {
-                match block {
-                    Block::Word {
-                        word,
-                        count: WordCount::AtLeast(_),
-                    } => Some((position, Arc::clone(word))),
-                    _ => None,
-                }
-            })
-        else {
-            return false;
-        };
-
-        if position == 0 {
-            return false;
-        }
-
-        let mut cells = [0; BKW_REBALANCE_WINDOW];
-        let mut size = 0_usize;
-        for block in self.iter().take(position) {
-            let Some(copies) = block.exact_copies() else {
-                return false;
-            };
-            let block_word = block.word();
-            let total = block_word.len().saturating_mul(copies);
-            if total > BKW_REBALANCE_WINDOW - size {
-                return false;
-            }
-            for offset in 0..total {
-                cells[size + offset] =
-                    block_word[offset % block_word.len()];
-            }
-            size += total;
-        }
-
-        if size == 0 || !size.is_multiple_of(word.len()) {
-            return false;
-        }
-        if (0..size)
-            .any(|offset| cells[offset] != word[offset % word.len()])
-        {
-            return false;
-        }
-
-        // The exact copies are guaranteed, but an already-widened word is
-        // intentionally stable under adding complete copies. Dropping this
-        // exact prefix therefore widens `(word)^r (word)^m..` back to the
-        // existing `(word)^m..`, a sound superset that closes the macro-cycle.
-        self.consume_near_exact_cells(size);
-        true
-    }
-
-    fn normalize_boundary(&mut self) {
-        self.merge_near_equal_words();
-        self.absorb_exact_prefix_into_indef_word();
-        self.merge_near_equal_words();
-
-        // Before the first compound block exists, three repeats of a
-        // non-homogeneous primitive word require at least six ordinary runs.
-        // Keep the overwhelmingly common short-span path O(1). Once a word is
-        // at the boundary, however, even one newly pushed cell may change its
-        // phase and should trigger rebalancing.
-        let near_word = self
-            .iter()
-            .take(2)
-            .any(|block| matches!(block, Block::Word { .. }));
-        if !near_word && self.blocks.len() < 6 {
-            return;
-        }
-
-        // One rewrite is normally sufficient. A small bounded loop handles a
-        // phase change that exposes a second identical word boundary without
-        // turning normalization into an unbounded search.
-        for _ in 0..4 {
-            if !self.discover_boundary() {
-                break;
-            }
         }
     }
 
     fn pull_one(&mut self) {
-        let Some(block) = self.first().cloned() else {
+        let Some(head) = self.first_mut() else {
             return;
         };
-
-        match block {
-            Block::Run { count, .. } if count.is_single() => {
-                self.pop_block();
-            },
-            Block::Run { .. } => {
-                let Block::Run { count, .. } =
-                    self.first_mut().unwrap()
-                else {
-                    unreachable!()
-                };
-                count.decrement_after_pull();
-            },
-            Block::Word { word, count } => {
-                self.pop_block();
-
-                match count {
-                    WordCount::Exact(count) => {
-                        if count > 1 {
-                            self.blocks.push(Block::Word {
-                                word: Arc::clone(&word),
-                                count: WordCount::exact(count - 1),
-                            });
-                        }
-                    },
-                    WordCount::AtLeast(1) => {
-                        // `step_configs` separately explores the exact-one-copy
-                        // branch. This residual branch therefore represents two
-                        // or more copies before the pull, leaving one-or-more.
-                        self.blocks
-                            .push(Block::at_least_word(&word, 1));
-                    },
-                    WordCount::AtLeast(count) => {
-                        self.blocks.push(Block::at_least_word(
-                            &word,
-                            count - 1,
-                        ));
-                    },
-                }
-
-                if word.len() > 1 {
-                    self.blocks.push(Block::exact_word(&word[1..], 1));
-                }
-            },
+        if head.count.is_single() {
+            self.blocks.pop();
+        } else {
+            head.count.decrement_after_pull();
         }
-
-        self.normalize_boundary();
     }
 }
 
@@ -13892,6 +12432,20 @@ struct Span {
 }
 
 impl Span {
+    // These thresholds schedule a proof attempt only. They never
+    // change the represented set of tapes or discard a configuration.
+    fn needs_saturation(&self) -> bool {
+        // Five copies of a nonconstant word have at least ten runs.
+        self.span.len() >= 10
+            || self.span.first().is_some_and(|b| b.count.minimum() >= 8)
+            || self
+                .span
+                .iter()
+                .filter(|b| b.count.is_indef())
+                .nth(2)
+                .is_some()
+    }
+
     fn known_prefix<const N: usize>(&self) -> ([Color; N], usize) {
         let mut cells = [0; N];
         if N == 0 {
@@ -13899,19 +12453,10 @@ impl Span {
         }
         let mut len = 0;
         for block in self.span.iter() {
-            let (minimum, stride) = phase_repetitions(block);
-            for _ in 0..minimum {
-                for &color in block.word() {
-                    cells[len] = color;
-                    len += 1;
-                    if len == cells.len() {
-                        return (cells, len);
-                    }
-                }
-            }
-            // Beyond the minimum, different legal counts can put different
-            // cells at the next position. Leave the rest unconstrained.
-            if stride.is_some() {
+            let end = (len + usize::from(block.count.minimum())).min(N);
+            cells[len..end].fill(block.color);
+            len = end;
+            if len == N || block.count.is_indef() {
                 return (cells, len);
             }
         }
@@ -13984,9 +12529,7 @@ impl Span {
             return Ok(());
         }
 
-        self.span.push_exact(color, 1)?;
-        self.span.normalize_boundary();
-        Ok(())
+        self.span.push_exact(color, 1)
     }
 
     fn push_indef(
@@ -14005,16 +12548,8 @@ impl Span {
 
     fn set_head_to_one(&mut self) {
         let block = self.span.first_mut().unwrap();
-        match block {
-            Block::Run { count, .. } => {
-                debug_assert!(count.can_be_one());
-                *count = BlockCount::Exact(1);
-            },
-            Block::Word { count, .. } => {
-                debug_assert!(count.can_be_one());
-                *count = WordCount::Exact(1);
-            },
-        }
+        debug_assert!(block.count.can_be_one());
+        block.count = BlockCount::Exact(1);
     }
 
     /// If this span's end is known to be all blanks (`0+`), then any explicit
@@ -14027,10 +12562,6 @@ impl Span {
             return;
         }
 
-        // Storage is farthest-to-nearest, so whole blank blocks at index zero
-        // are already absorbed by the known blank tail. A mixed compound word
-        // is retained: only its far suffix is redundant, and keeping it explicit
-        // is semantically exact and avoids splitting a periodic block here.
         while self.span.blocks.first().is_some_and(Block::blank) {
             self.span.blocks.remove(0);
         }
@@ -14049,47 +12580,20 @@ impl Span {
         let mut variable = [self.end == TapeEnd::Unknown; C];
         let mut first_block = true;
 
-        for block in self.span.iter() {
-            match block {
-                Block::Run { color, count } => {
-                    let color = *color as usize;
-                    if color != 0 {
-                        // Tail summaries are strictly beyond the immediate
-                        // neighbor. Remove that cell before applying the 2+
-                        // cap; capping first would turn a true tail count of
-                        // 2+ into an unsound exact-one requirement for a near
-                        // run of length at least three.
-                        let contribution = usize::from(count.minimum())
-                            .saturating_sub(usize::from(first_block));
-                        minimum[color] = minimum[color]
-                            .saturating_add(contribution.min(2) as u8)
-                            .min(2);
-                        variable[color] |= count.is_indef();
-                    }
-                },
-                Block::Word { word, count } => {
-                    for color in 1..C {
-                        let per_word = word
-                            .iter()
-                            .filter(|&&symbol| symbol as usize == color)
-                            .count();
-                        if per_word == 0 {
-                            continue;
-                        }
-
-                        let mut contribution =
-                            per_word.saturating_mul(count.minimum());
-                        if first_block && word[0] as usize == color {
-                            contribution =
-                                contribution.saturating_sub(1);
-                        }
-
-                        minimum[color] = minimum[color]
-                            .saturating_add(contribution.min(2) as u8)
-                            .min(2);
-                        variable[color] |= count.is_indef();
-                    }
-                },
+        for Block { color, count } in self.span.iter() {
+            let color = *color as usize;
+            if color != 0 {
+                // Tail summaries are strictly beyond the immediate
+                // neighbor. Remove that cell before applying the 2+
+                // cap; capping first would turn a true tail count of
+                // 2+ into an unsound exact-one requirement for a near
+                // run of length at least three.
+                let contribution = usize::from(count.minimum())
+                    .saturating_sub(usize::from(first_block));
+                minimum[color] = minimum[color]
+                    .saturating_add(contribution.min(2) as u8)
+                    .min(2);
+                variable[color] |= count.is_indef();
             }
 
             first_block = false;
@@ -14110,47 +12614,21 @@ impl Span {
 
     /// Exact nonblank residue modulo `modulus`, or `None` if an unknown end or
     /// an indefinite nonblank run makes the residue unconstrained.
-    #[expect(clippy::cast_possible_truncation)]
     fn nonblank_residue(&self, modulus: u8) -> Option<u8> {
         if self.end == TapeEnd::Unknown {
             return None;
         }
 
         let mut residue = 0_u8;
-        for block in self.span.iter() {
-            match block {
-                Block::Run { color, count } => {
-                    if *color == 0 {
-                        continue;
-                    }
-                    match count {
-                        BlockCount::Exact(count) => {
-                            residue =
-                                (residue + count % modulus) % modulus;
-                        },
-                        BlockCount::AtLeast(_) => return None,
-                        BlockCount::Stride { min, step } => {
-                            if step % modulus != 0 {
-                                return None;
-                            }
-                            residue =
-                                (residue + min % modulus) % modulus;
-                        },
-                    }
+        for Block { color, count } in self.span.iter() {
+            if *color == 0 {
+                continue;
+            }
+            match count {
+                BlockCount::Exact(count) => {
+                    residue = (residue + count % modulus) % modulus;
                 },
-                Block::Word { word, count } => {
-                    let marked = word
-                        .iter()
-                        .filter(|&&color| color != 0)
-                        .count();
-                    let per_copy = marked % usize::from(modulus);
-                    if count.is_indef() && per_copy != 0 {
-                        return None;
-                    }
-                    let add = per_copy
-                        * (count.minimum() % usize::from(modulus));
-                    residue = (residue + add as u8) % modulus;
-                },
+                BlockCount::AtLeast(_) => return None,
             }
         }
         Some(residue)
@@ -14160,43 +12638,17 @@ impl Span {
         &self,
         forbidden: &[bool; C],
     ) -> bool {
-        self.span.iter().all(|block| {
-            block.word().iter().all(|&color| !forbidden[color as usize])
-        })
+        self.span.iter().all(|b| !forbidden[b.color as usize])
     }
 
-    /// Check the fresh-zero ordering rule on one side. Only two copies of a
-    /// periodic word ever need inspection: if a zero in one copy can be
-    /// followed by a nonzero in a later copy, the second copy witnesses it.
     fn fresh_zero_order_valid(&self) -> (bool, bool) {
         let mut seen_zero = false;
 
         for block in self.span.iter() {
-            match block {
-                Block::Run { color, .. } => {
-                    if seen_zero && *color != 0 {
-                        return (false, seen_zero);
-                    }
-                    if *color == 0 {
-                        seen_zero = true;
-                    }
-                },
-                Block::Word { word, count } => {
-                    // Only guaranteed copies may witness a contradiction. For
-                    // `AtLeast(1)`, a violation that appears only across the
-                    // first/second-copy boundary is not universal.
-                    for _ in 0..count.minimum().min(2) {
-                        for &color in word.iter() {
-                            if seen_zero && color != 0 {
-                                return (false, seen_zero);
-                            }
-                            if color == 0 {
-                                seen_zero = true;
-                            }
-                        }
-                    }
-                },
+            if seen_zero && block.color != 0 {
+                return (false, true);
             }
+            seen_zero |= block.color == 0;
         }
 
         (true, seen_zero)
@@ -14222,14 +12674,9 @@ impl fmt::Display for Tape {
                 .span
                 .iter()
                 .rev()
-                .map(|block| block.display(true))
+                .map(ToString::to_string)
                 .chain(once(format!("[{}]", self.scan)))
-                .chain(
-                    self.rspan
-                        .span
-                        .iter()
-                        .map(|block| block.display(false)),
-                )
+                .chain(self.rspan.span.iter().map(ToString::to_string))
                 .collect::<Vec<_>>()
                 .join(" "),
             self.rspan.end_str(),
@@ -14594,42 +13041,14 @@ impl Tape {
             }
         }
 
-        fn word_vector(word: &[Color]) -> u8 {
-            word.iter()
-                .fold(0_u8, |vector, &color| vector ^ color_bit(color))
-        }
-
-        fn block_deltas(block: &Block) -> u64 {
-            match block {
-                Block::Run { color, count } => {
-                    let toggle = color_bit(*color);
-                    let base = if count.minimum() & 1 == 0 {
-                        0
-                    } else {
-                        toggle
-                    };
-                    let mut out = 1_u64 << base;
-                    if count.parity_variable() && toggle != 0 {
-                        out |= 1_u64 << (base ^ toggle);
-                    }
-                    out
-                },
-                Block::Word { word, count } => {
-                    let toggle = word_vector(word);
-                    let base = if count.minimum() & 1 == 0 {
-                        0
-                    } else {
-                        toggle
-                    };
-                    let mut out = 1_u64 << base;
-                    if count.is_indef() && toggle != 0 {
-                        // The optional number of extra copies toggles the
-                        // complete per-word parity vector jointly, retaining
-                        // correlation between colors inside the word.
-                        out |= 1_u64 << (base ^ toggle);
-                    }
-                    out
-                },
+        const fn block_deltas(block: &Block) -> u64 {
+            let toggle = color_bit(block.color);
+            if block.count.is_indef() {
+                1 | (1_u64 << toggle)
+            } else if block.count.minimum() & 1 == 0 {
+                1
+            } else {
+                1_u64 << toggle
             }
         }
 
@@ -14662,9 +13081,7 @@ impl Tape {
     /// Return the possible parities of the total number of nonblank cells.
     /// Bit 0 means even is possible; bit 1 means odd is possible.
     ///
-    /// A fully bounded tape with fixed counts has an exact parity. Unknown
-    /// ends or an indefinite block whose primitive contributes odd support
-    /// permit either parity; even-support repeated words remain exact.
+    /// Unknown ends and indefinite nonblank runs permit either parity.
     fn nonblank_parity_mask(&self) -> u8 {
         let mut parity = u8::from(self.scan != 0);
 
@@ -14676,31 +13093,6 @@ impl Tape {
         }
 
         1_u8 << parity
-    }
-
-    fn has_indef_word(&self) -> bool {
-        [&self.lspan, &self.rspan].into_iter().any(|span| {
-            span.span.iter().any(|block| {
-                matches!(
-                    block,
-                    Block::Word { count, .. } if count.is_indef()
-                )
-            })
-        })
-    }
-
-    fn has_stride_run(&self) -> bool {
-        [&self.lspan, &self.rspan].into_iter().any(|span| {
-            span.span.iter().any(|block| {
-                matches!(
-                    block,
-                    Block::Run {
-                        count: BlockCount::Stride { .. },
-                        ..
-                    }
-                )
-            })
-        })
     }
 
     fn hash(&self) -> u64 {
@@ -14744,25 +13136,10 @@ impl Tape {
             )
         };
 
-        match first {
-            Block::Run { color, count } => {
-                if count.minimum() >= 2 {
-                    return Some(*color);
-                }
-                count.is_single().then(after_exact_one).flatten()
-            },
-            Block::Word { word, count } => {
-                if word.len() >= 2 {
-                    return Some(word[1]);
-                }
-                if count.minimum() >= 2 {
-                    return Some(word[0]);
-                }
-                (count.exact_copies() == Some(1))
-                    .then(after_exact_one)
-                    .flatten()
-            },
+        if first.count.minimum() >= 2 {
+            return Some(first.color);
         }
+        first.count.is_single().then(after_exact_one).flatten()
     }
 
     fn left_second_neighbor_color(&self) -> Option<Color> {
@@ -14798,7 +13175,7 @@ impl Tape {
             return false;
         };
 
-        block.can_be_one()
+        block.count.can_be_one()
     }
 
     fn backstep(
@@ -14937,7 +13314,6 @@ impl Tape {
             tail_any: Option<usize>,
         }
 
-        #[expect(clippy::missing_asserts_for_indexing)]
         fn compile_span<const C: usize>(
             span: &Span,
         ) -> SideRequirements<C> {
@@ -14956,49 +13332,18 @@ impl Tape {
                 req.pair_nears |= 1_u64 << near;
             };
 
-            for block in span.span.iter() {
-                match block {
-                    Block::Run { color, count } => {
-                        let color = *color as usize;
-                        req.colors |= 1_u64 << color;
+            for Block { color, count } in span.span.iter() {
+                let color = *color as usize;
+                req.colors |= 1_u64 << color;
 
-                        if let Some(near) = previous {
-                            add_pair(&mut req, near, color);
-                        }
-                        if count.minimum() > 1 {
-                            add_pair(&mut req, color, color);
-                        }
-
-                        previous = Some(color);
-                    },
-                    Block::Word { word, count } => {
-                        for &color in word.iter() {
-                            req.colors |= 1_u64 << color as usize;
-                        }
-
-                        let first = word[0] as usize;
-                        if let Some(near) = previous {
-                            add_pair(&mut req, near, first);
-                        }
-
-                        for pair in word.windows(2) {
-                            add_pair(
-                                &mut req,
-                                pair[0] as usize,
-                                pair[1] as usize,
-                            );
-                        }
-                        if count.minimum() > 1 {
-                            add_pair(
-                                &mut req,
-                                *word.last().unwrap() as usize,
-                                first,
-                            );
-                        }
-
-                        previous = Some(*word.last().unwrap() as usize);
-                    },
+                if let Some(near) = previous {
+                    add_pair(&mut req, near, color);
                 }
+                if count.minimum() > 1 {
+                    add_pair(&mut req, color, color);
+                }
+
+                previous = Some(color);
             }
 
             match (&span.end, previous) {
@@ -18372,7 +16717,7 @@ impl<const S: usize, const C: usize> Prog<S, C> {
                 S,
                 C,
             >(
-                instrs, 6, 0, &windows, 768, 1536, false
+                instrs, 6, 0, &windows, 768, 0x0600, false
             );
             let contexts = adjacent.or_else(|| {
                 if instrs
@@ -18397,7 +16742,7 @@ impl<const S: usize, const C: usize> Prog<S, C> {
                     S,
                     C,
                 >(
-                    instrs, 7, 0, &windows, 1024, 2048, false
+                    instrs, 7, 0, &windows, 0x0400, 0x0800, false
                 )
             });
             if let Some((contexts, ..)) = contexts {
