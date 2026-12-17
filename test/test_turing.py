@@ -4,6 +4,7 @@ from math import isclose, log10
 from typing import TYPE_CHECKING
 from unittest import TestCase, expectedFailure, skip, skipUnless
 
+from test.instr_9 import HOLDOUTS_9
 from test.lin_rec import (
     LinRecSampler,
     StrictLinRecMachine,
@@ -1019,6 +1020,13 @@ class Prover(RunProver):
                 print(prog)
 
         self.assertEqual(missed, 50)
+
+    def test_9_instr(self):
+        for cat, progs in HOLDOUTS_9.items():
+            print(cat)
+            for prog in progs:
+                self.assertFalse(
+                    check_inf(prog, 10_000))
 
     def test_mother(self):
         children = {
