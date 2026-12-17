@@ -146,8 +146,11 @@ struct BkwWriter {
     next_state: usize,
 }
 
+type Transitions<const S: usize, const C: usize> =
+    [[Option<(usize, Shift, usize)>; C]; S];
+
 struct BkwInstrs<const S: usize, const C: usize> {
-    instrs: [[Option<(usize, Shift, usize)>; C]; S],
+    instrs: Transitions<S, C>,
     writers: [Vec<BkwWriter>; C],
     forbid_left: [bool; C],
     forbid_right: [bool; C],
@@ -252,15 +255,6 @@ struct WinPossible<const S: usize, const C: usize> {
 }
 
 impl<const S: usize, const C: usize> WinPossible<S, C> {
-    const fn window_index(
-        st: usize,
-        scan: usize,
-        left: usize,
-        right: usize,
-    ) -> usize {
-        bkw_window_index::<C>(st, scan, left, right)
-    }
-
     fn exact_side_parity_mask(
         &self,
         st: usize,
@@ -268,7 +262,7 @@ impl<const S: usize, const C: usize> WinPossible<S, C> {
         left: usize,
         right: usize,
     ) -> u8 {
-        self.side_parity[Self::window_index(st, scan, left, right)]
+        self.side_parity[bkw_window_index::<C>(st, scan, left, right)]
     }
 
     fn exact_side_mod3_mask(
@@ -278,7 +272,7 @@ impl<const S: usize, const C: usize> WinPossible<S, C> {
         left: usize,
         right: usize,
     ) -> u16 {
-        self.side_mod3[Self::window_index(st, scan, left, right)]
+        self.side_mod3[bkw_window_index::<C>(st, scan, left, right)]
     }
 
     fn exact_color_parity_mask(
@@ -288,7 +282,7 @@ impl<const S: usize, const C: usize> WinPossible<S, C> {
         left: usize,
         right: usize,
     ) -> u64 {
-        self.color_parity[Self::window_index(st, scan, left, right)]
+        self.color_parity[bkw_window_index::<C>(st, scan, left, right)]
     }
 
     const fn color_parity_enabled() -> bool {
@@ -359,15 +353,6 @@ struct SidePossible<const S: usize, const C: usize> {
 }
 
 impl<const S: usize, const C: usize> SidePossible<S, C> {
-    const fn index(
-        st: usize,
-        scan: usize,
-        left: usize,
-        right: usize,
-    ) -> usize {
-        bkw_window_index::<C>(st, scan, left, right)
-    }
-
     fn new() -> Self {
         let len = S * C * C * C;
         Self {
@@ -399,7 +384,9 @@ impl<const S: usize, const C: usize> SidePossible<S, C> {
         left: usize,
         right: usize,
     ) -> &WindowSideSummary<C> {
-        self.window_by_index(Self::index(st, scan, left, right))
+        self.window_by_index(bkw_window_index::<C>(
+            st, scan, left, right,
+        ))
     }
 
     /// Intersect whole-side color/pair summaries with the independently
@@ -432,7 +419,9 @@ impl<const S: usize, const C: usize> SidePossible<S, C> {
             for scan in 0..C {
                 for left in 0..C {
                     for right in 0..C {
-                        let index = Self::index(st, scan, left, right);
+                        let index = bkw_window_index::<C>(
+                            st, scan, left, right,
+                        );
                         let compact = self.lookup[index];
                         if compact == usize::MAX {
                             continue;
@@ -563,15 +552,6 @@ struct SideTriplePossible<const S: usize, const C: usize> {
 }
 
 impl<const S: usize, const C: usize> SideTriplePossible<S, C> {
-    const fn window_index(
-        st: usize,
-        scan: usize,
-        left: usize,
-        right: usize,
-    ) -> usize {
-        bkw_window_index::<C>(st, scan, left, right)
-    }
-
     const fn index(
         st: usize,
         scan: usize,
@@ -581,7 +561,8 @@ impl<const S: usize, const C: usize> SideTriplePossible<S, C> {
         near: usize,
         middle: usize,
     ) -> usize {
-        (((Self::window_index(st, scan, left, right) * 2 + side) * C
+        (((bkw_window_index::<C>(st, scan, left, right) * 2 + side)
+            * C
             + near)
             * C)
             + middle
@@ -635,15 +616,6 @@ struct JointSideTriplePossible<const S: usize, const C: usize> {
 }
 
 impl<const S: usize, const C: usize> JointSideTriplePossible<S, C> {
-    const fn window_index(
-        st: usize,
-        scan: usize,
-        left: usize,
-        right: usize,
-    ) -> usize {
-        bkw_window_index::<C>(st, scan, left, right)
-    }
-
     const fn triple_id(a: usize, b: usize, c: usize) -> usize {
         (a * C + b) * C + c
     }
@@ -673,7 +645,7 @@ impl<const S: usize, const C: usize> JointSideTriplePossible<S, C> {
         left: usize,
         right: usize,
     ) -> usize {
-        Self::window_index(st, scan, left, right)
+        bkw_window_index::<C>(st, scan, left, right)
             * self.words_per_window
     }
 
@@ -807,8 +779,9 @@ impl<const S: usize, const C: usize> WinPossible<S, C> {
             for scan in 0..C {
                 for left in 0..C {
                     for right in 0..C {
-                        let index =
-                            Self::window_index(st, scan, left, right);
+                        let index = bkw_window_index::<C>(
+                            st, scan, left, right,
+                        );
 
                         if !sides
                             .window(st, scan, left, right)
@@ -862,13 +835,11 @@ impl<const S: usize, const C: usize> WinPossible<S, C> {
         for st in 0..S {
             for scan in 0..C {
                 for left in 0..C {
-                    let mut rights = self.right[st][scan][left];
+                    let rights = self.right[st][scan][left];
                     if rights != 0 {
                         self.any[st][scan] = true;
                     }
-                    while rights != 0 {
-                        let right = rights.trailing_zeros() as usize;
-                        rights &= rights - 1;
+                    for right in set_bits(rights) {
                         self.left[st][scan][right] |= 1_u64 << left;
                     }
                 }
@@ -889,10 +860,7 @@ impl<const S: usize, const C: usize> WinPossible<S, C> {
                 for left in 0..C {
                     let old = self.right[st][scan][left];
                     let mut remaining = old;
-                    let mut rights = old;
-                    while rights != 0 {
-                        let right = rights.trailing_zeros() as usize;
-                        rights &= rights - 1;
+                    for right in set_bits(old) {
                         if !keep(st, scan, left, right) {
                             remaining &= !(1_u64 << right);
                         }
@@ -936,15 +904,11 @@ impl<const S: usize, const C: usize> WinPossible<S, C> {
         })
     }
 
-    /// Remove exact local windows for which the tiny joint left/right prefix
-    /// product has no witness. This feeds correlation discovered beyond both
-    /// immediate neighbors back into the existing exact-window fixed point.
-    fn refine_joint_short_reachability_relation(
-        &mut self,
-        joint: &JointShortPossible<S, C>,
-    ) -> bool {
+    /// A widened alternative still witnesses a reachable window.
+    fn refine_joint_windows<P>(&mut self, windows: &[Vec<P>]) -> bool {
         self.retain_exact_windows(|st, scan, left, right| {
-            !joint.window(st, scan, left, right).is_empty()
+            !windows[bkw_window_index::<C>(st, scan, left, right)]
+                .is_empty()
         })
     }
 
@@ -979,33 +943,6 @@ impl<const S: usize, const C: usize> WinPossible<S, C> {
                 && !prefixes
                     .word_prefixes(st, scan, left, right, RIGHT_SIDE)
                     .is_empty()
-        })
-    }
-
-    /// Remove exact local windows for which the parity-aware joint left/right
-    /// run-prefix product has no witness. Unlike the independent prefix
-    /// refinement above, this keeps the two long side summaries correlated.
-    /// A capped `Unknown` alternative still counts as a witness, so overflow
-    /// can only disable this refinement rather than make it unsound.
-    fn refine_joint_side_prefix_reachability_relation(
-        &mut self,
-        joint: &JointSidePrefixPossible<S, C>,
-    ) -> bool {
-        self.retain_exact_windows(|st, scan, left, right| {
-            !joint.window(st, scan, left, right).is_empty()
-        })
-    }
-
-    /// Remove exact local windows for which the joint ordered word-prefix
-    /// product has no forward witness. This is stronger than checking the two
-    /// `word_windows` projections independently because the left and right
-    /// alternatives remain paired from the same execution.
-    fn refine_joint_side_word_reachability_relation(
-        &mut self,
-        joint: &JointSideWordPrefixPossible<S, C>,
-    ) -> bool {
-        self.retain_exact_windows(|st, scan, left, right| {
-            !joint.window(st, scan, left, right).is_empty()
         })
     }
 }
@@ -2484,46 +2421,15 @@ impl<const C: usize> TripleRequirements<C> {
     }
 }
 
-#[derive(Default)]
-struct TripleMatchRequirements<const C: usize> {
-    sides: Option<[TripleRequirements<C>; 2]>,
-}
-
-impl<const C: usize> TripleMatchRequirements<C> {
-    fn sides(&mut self, tape: &Tape) -> &[TripleRequirements<C>; 2] {
-        self.sides.get_or_insert_with(|| {
-            [
-                TripleRequirements::compile(&tape.lspan),
-                TripleRequirements::compile(&tape.rspan),
-            ]
-        })
-    }
-}
-
-#[derive(Default)]
-struct SideMatchRequirements {
-    runs: Option<[RequirementSet; 2]>,
-    words: Option<[SideWordPrefix; 2]>,
-}
-
-impl SideMatchRequirements {
-    fn runs(&mut self, tape: &Tape) -> [RequirementSet; 2] {
-        *self.runs.get_or_insert_with(|| {
-            [
-                side_run_requirements(&tape.lspan),
-                side_run_requirements(&tape.rspan),
-            ]
-        })
-    }
-
-    fn words(&mut self, tape: &Tape) -> [SideWordPrefix; 2] {
-        *self.words.get_or_insert_with(|| {
-            [
-                side_word_requirement(&tape.lspan),
-                side_word_requirement(&tape.rspan),
-            ]
-        })
-    }
+/// Cached backward requirements belong to a single immutable tape.
+/// Preparation can run one matcher at a time. Backstepping shares all six.
+struct TapeFacts<'tape, const C: usize> {
+    tape: &'tape Tape,
+    slot: (usize, usize),
+    neighbors: [Option<usize>; 2],
+    triples: OnceCell<[TripleRequirements<C>; 2]>,
+    runs: OnceCell<[RequirementSet; 2]>,
+    words: OnceCell<[SideWordPrefix; 2]>,
 }
 
 fn req_run(color: Color, count: BlockCount) -> ReqRun {
@@ -2815,15 +2721,6 @@ struct SidePrefixPossible<const S: usize, const C: usize> {
 }
 
 impl<const S: usize, const C: usize> SidePrefixPossible<S, C> {
-    const fn window_index(
-        st: usize,
-        scan: usize,
-        left: usize,
-        right: usize,
-    ) -> usize {
-        bkw_window_index::<C>(st, scan, left, right)
-    }
-
     const fn index(
         st: usize,
         scan: usize,
@@ -2831,7 +2728,7 @@ impl<const S: usize, const C: usize> SidePrefixPossible<S, C> {
         right: usize,
         side: usize,
     ) -> usize {
-        Self::window_index(st, scan, left, right) * 2 + side
+        bkw_window_index::<C>(st, scan, left, right) * 2 + side
     }
 
     fn new_run_only() -> Self {
@@ -2908,24 +2805,145 @@ impl<const S: usize, const C: usize> SidePrefixPossible<S, C> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct SidePrefixNode {
-    side: usize,
-    st: usize,
+/// Normalize a physical left/right pair to push/pull order. The same
+/// permutation converts the updated pair back to physical order.
+#[derive(Clone, Copy)]
+struct WindowMove {
+    right: bool,
+    buried: usize,
     scan: usize,
-    left: usize,
-    right: usize,
-    prefix: SidePrefix,
+    print: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct SideWordPrefixNode {
+impl WindowMove {
+    const fn new(
+        right: bool,
+        left_cell: usize,
+        right_cell: usize,
+        print: usize,
+    ) -> Self {
+        let (buried, scan) = if right {
+            (left_cell, right_cell)
+        } else {
+            (right_cell, left_cell)
+        };
+        Self {
+            right,
+            buried,
+            scan,
+            print,
+        }
+    }
+
+    const fn orient<T>(&self, first: T, second: T) -> [T; 2] {
+        if self.right {
+            [first, second]
+        } else {
+            [second, first]
+        }
+    }
+
+    const fn neighbors(&self, exposed: usize) -> [usize; 2] {
+        self.orient(self.print, exposed)
+    }
+
+    const fn allowed<const S: usize, const C: usize>(
+        &self,
+        windows: &WinPossible<S, C>,
+        next: usize,
+    ) -> u64 {
+        window_child_mask(
+            next, self.scan, self.right, self.print, windows,
+        )
+    }
+
+    const fn exposed<const S: usize, const C: usize>(
+        &self,
+        windows: &WinPossible<S, C>,
+        next: usize,
+        source: &WindowSideSummary<C>,
+    ) -> u64 {
+        let pull = if self.right { RIGHT_SIDE } else { LEFT_SIDE };
+        source.pairs[pull][self.scan] & self.allowed(windows, next)
+    }
+}
+
+fn set_bits(mut mask: u64) -> impl Iterator<Item = usize> {
+    core::iter::from_fn(move || {
+        if mask == 0 {
+            return None;
+        }
+        let bit = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        Some(bit)
+    })
+}
+
+#[derive(Clone, Copy)]
+struct SidePrefixNode<P> {
     side: usize,
     st: usize,
     scan: usize,
     left: usize,
     right: usize,
-    prefix: SideWordPrefix,
+    prefix: P,
+}
+
+trait PrefixTransfer: Copy {
+    fn prepend_each(self, color: Color, visit: impl FnMut(Self));
+    fn pull_each<const C: usize>(self, visit: impl FnMut(Color, Self));
+}
+
+impl PrefixTransfer for SidePrefix {
+    fn prepend_each(self, color: Color, visit: impl FnMut(Self)) {
+        self.for_each_prepend(color, visit);
+    }
+    fn pull_each<const C: usize>(self, visit: impl FnMut(Color, Self)) {
+        self.for_each_pull::<C>(visit);
+    }
+}
+
+impl PrefixTransfer for SideWordPrefix {
+    fn prepend_each(self, color: Color, mut visit: impl FnMut(Self)) {
+        visit(self.prepend(color));
+    }
+    fn pull_each<const C: usize>(self, visit: impl FnMut(Color, Self)) {
+        self.for_each_pull::<C>(visit);
+    }
+}
+
+impl<P: PrefixTransfer> SidePrefixNode<P> {
+    #[expect(clippy::cast_possible_truncation)]
+    fn successors<const S: usize, const C: usize>(
+        &self,
+        trans: &Transitions<S, C>,
+        exposed: &[u64],
+        mut visit: impl FnMut(usize, usize, usize, usize, P),
+    ) {
+        let Some((print, shift, next)) = trans[self.st][self.scan]
+        else {
+            return;
+        };
+        let step = WindowMove::new(shift, self.left, self.right, print);
+        let mut emit = |color, prefix| {
+            let [left, right] = step.neighbors(color);
+            visit(next, step.scan, left, right, prefix);
+        };
+        if self.side == usize::from(!shift) {
+            let index = bkw_window_index::<C>(
+                self.st, self.scan, self.left, self.right,
+            );
+            self.prefix.prepend_each(step.buried as Color, |prefix| {
+                for color in set_bits(exposed[index]) {
+                    emit(color, prefix);
+                }
+            });
+        } else {
+            self.prefix.pull_each::<C>(|color, prefix| {
+                emit(usize::from(color), prefix);
+            });
+        }
+    }
 }
 
 const JOINT_SHORT_DEPTH: usize = 3;
@@ -3036,45 +3054,44 @@ impl JointShortPrefix {
     }
 }
 
-struct JointShortPossible<const S: usize, const C: usize> {
-    windows: Vec<Vec<JointShortPrefix>>,
+struct JointWindows<P, const S: usize, const C: usize> {
+    windows: Vec<Vec<P>>,
 }
 
-impl<const S: usize, const C: usize> JointShortPossible<S, C> {
-    const fn index(
-        st: usize,
-        scan: usize,
-        left: usize,
-        right: usize,
-    ) -> usize {
-        bkw_window_index::<C>(st, scan, left, right)
-    }
-
+impl<P, const S: usize, const C: usize> JointWindows<P, S, C> {
     fn new() -> Self {
         Self {
             windows: (0..S * C * C * C).map(|_| Vec::new()).collect(),
         }
     }
-
     fn window(
         &self,
         st: usize,
         scan: usize,
         left: usize,
         right: usize,
-    ) -> &[JointShortPrefix] {
-        &self.windows[Self::index(st, scan, left, right)]
+    ) -> &[P] {
+        &self.windows[bkw_window_index::<C>(st, scan, left, right)]
     }
 }
 
+type JointShortPossible<const S: usize, const C: usize> =
+    JointWindows<JointShortPrefix, S, C>;
+type JointSideWordPrefixPossible<const S: usize, const C: usize> =
+    JointWindows<JointSideWordPrefix, S, C>;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct JointShortNode {
+struct JointNode<P> {
     st: usize,
     scan: usize,
     left: usize,
     right: usize,
-    prefix: JointShortPrefix,
+    prefix: P,
 }
+
+type JointShortNode = JointNode<JointShortPrefix>;
+type JointSidePrefixNode = JointNode<JointSidePrefix>;
+type JointSideWordPrefixNode = JointNode<JointSideWordPrefix>;
 
 /// Exact radius-2 same-cell crossing relation.  For one ordinary local
 /// window `(left, scan, right)`, bit `l2 * C + r2` records a same-witness
@@ -3089,15 +3106,6 @@ struct Radius2Possible<const S: usize, const C: usize> {
 }
 
 impl<const S: usize, const C: usize> Radius2Possible<S, C> {
-    const fn index(
-        st: usize,
-        scan: usize,
-        left: usize,
-        right: usize,
-    ) -> usize {
-        bkw_window_index::<C>(st, scan, left, right)
-    }
-
     const fn disabled() -> Self {
         Self {
             enabled: false,
@@ -3124,7 +3132,7 @@ impl<const S: usize, const C: usize> Radius2Possible<S, C> {
         if !self.enabled {
             return u64::MAX;
         }
-        self.pairs[Self::index(st, scan, left, right)]
+        self.pairs[bkw_window_index::<C>(st, scan, left, right)]
     }
 
     #[expect(clippy::disallowed_names)]
@@ -3522,15 +3530,6 @@ struct JointSidePrefixPossible<const S: usize, const C: usize> {
 }
 
 impl<const S: usize, const C: usize> JointSidePrefixPossible<S, C> {
-    const fn index(
-        st: usize,
-        scan: usize,
-        left: usize,
-        right: usize,
-    ) -> usize {
-        bkw_window_index::<C>(st, scan, left, right)
-    }
-
     fn new(track_parity: bool) -> Self {
         let len = S * C * C * C;
         Self {
@@ -3549,17 +3548,8 @@ impl<const S: usize, const C: usize> JointSidePrefixPossible<S, C> {
         left: usize,
         right: usize,
     ) -> &[JointSidePrefix] {
-        &self.windows[Self::index(st, scan, left, right)]
+        &self.windows[bkw_window_index::<C>(st, scan, left, right)]
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct JointSidePrefixNode {
-    st: usize,
-    scan: usize,
-    left: usize,
-    right: usize,
-    prefix: JointSidePrefix,
 }
 
 // Joint version of the richer ordered cell/word-prefix domain. Unlike the
@@ -3605,46 +3595,6 @@ impl JointSideWordPrefix {
     }
 }
 
-struct JointSideWordPrefixPossible<const S: usize, const C: usize> {
-    windows: Vec<Vec<JointSideWordPrefix>>,
-}
-
-impl<const S: usize, const C: usize> JointSideWordPrefixPossible<S, C> {
-    const fn index(
-        st: usize,
-        scan: usize,
-        left: usize,
-        right: usize,
-    ) -> usize {
-        bkw_window_index::<C>(st, scan, left, right)
-    }
-
-    fn new() -> Self {
-        Self {
-            windows: (0..S * C * C * C).map(|_| Vec::new()).collect(),
-        }
-    }
-
-    fn window(
-        &self,
-        st: usize,
-        scan: usize,
-        left: usize,
-        right: usize,
-    ) -> &[JointSideWordPrefix] {
-        &self.windows[Self::index(st, scan, left, right)]
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct JointSideWordPrefixNode {
-    st: usize,
-    scan: usize,
-    left: usize,
-    right: usize,
-    prefix: JointSideWordPrefix,
-}
-
 /// Bit `p` of `possible[state]` is set when the transition graph admits a
 /// run from the blank initial configuration to `state` with
 /// `p == (# nonblank tape cells mod 2)`.
@@ -3677,15 +3627,6 @@ struct JointBlankPossible<const S: usize, const C: usize> {
 }
 
 impl<const S: usize, const C: usize> JointBlankPossible<S, C> {
-    const fn index(
-        st: usize,
-        scan: usize,
-        left: usize,
-        right: usize,
-    ) -> usize {
-        bkw_window_index::<C>(st, scan, left, right)
-    }
-
     fn new() -> Self {
         Self {
             any: [[0; C]; S],
@@ -3700,7 +3641,7 @@ impl<const S: usize, const C: usize> JointBlankPossible<S, C> {
         left: usize,
         right: usize,
     ) -> u8 {
-        self.windows[Self::index(st, scan, left, right)]
+        self.windows[bkw_window_index::<C>(st, scan, left, right)]
     }
 }
 
@@ -4824,7 +4765,7 @@ where
     );
 
     if !matches!(first, StepLimit | DepthLimit | CountLimit) {
-        return RunCrossings::finish(first, instrs, &prepared.configs);
+        return RunCrossings::finish(first, instrs, &prepared);
     }
     // Resume the preparation probe with the surviving targets and full budget.
     if prepared.pair_search.refutes(
@@ -4949,7 +4890,7 @@ where
     {
         return Refuted(0);
     }
-    RunCrossings::finish(first, instrs, &prepared.configs)
+    RunCrossings::finish(first, instrs, &prepared)
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -5015,8 +4956,22 @@ impl<H: Default, E: Default> FrameExtensions<H, E> {
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct CountedHalf {
     runs: u64,
+    // Folded track occupancy or the linear crossing history.
+    marks: u8,
     // Exact at 0 and 1; 2 includes every larger count.
     count: u8,
+}
+
+#[derive(Clone, Copy)]
+enum BlockHistory {
+    None,
+    Entry,
+    InkBalance,
+}
+
+struct BalanceCandidates {
+    parity: Vec<[usize; 2]>,
+    paired: Option<[usize; 2]>,
 }
 
 struct RunCrossings {
@@ -5024,15 +4979,81 @@ struct RunCrossings {
     cell_bits: usize,
 }
 
+// The ordinary candidate code 0 disables counting on that side. Keep
+// internal zeros distinct from both that code and all printed colors.
+const INTERNAL_ZERO: usize = 8;
+
+// Cells per block, retained runs, count modulus, grid offset, node limit.
+type CrossingPlan = (usize, usize, u8, usize, usize);
+
 impl RunCrossings {
-    fn finish<const S: usize, const C: usize>(
-        result: BackwardResult,
+    // Each plan starts from blank and must close on every original target.
+    // Short run summaries often close before the prefix tables are needed.
+    const EARLY_HALT: &[CrossingPlan] = &[
+        (1, 2, 1, 0, 0x100),
+        (3, 1, 1, 0, 0x400),
+        (2, 2, 1, 1, 0x1000),
+        (5, 2, 1, 0, 0x400),
+    ];
+    const UNDEFINED: &[CrossingPlan] = &[
+        (2, 1, 1, 1, 0x200),
+        (6, 1, 2, 2, 0x200),
+        (1, 2, 2, 0, 0x800),
+        (4, 1, 1, 1, 0x1000),
+        (3, 2, 1, 2, 0x2000),
+        (2, 3, 3, 0, 0x1000),
+        (1, 3, 2, 0, 0x400),
+        (1, 3, 3, 0, 0x800),
+        (2, 2, 2, 0, 0x800),
+        (6, 3, 2, 0, 0x1000),
+        (8, 2, 2, 0, 0x2000),
+        // Translate the block grid by one cell. A reversal on
+        // the original seam now executes inside an exact block.
+        (2, 2, 3, 1, 0x600),
+        (2, 4, 3, 1, 0xc00),
+        (2, 5, 3, 1, 0x3000),
+        // Keep less run history to let more crossings share a frame.
+        // The shifted eight-cell grid also moves reversals off seams.
+        (1, 1, 3, 0, 0x200),
+        (4, 1, 1, 0, 0x400),
+        (3, 2, 2, 0, 0x1000),
+        (8, 1, 1, 5, 0xc00),
+        // Leave the two largest closures until the smaller plans fail.
+        (2, 3, 1, 0, 0x4c00),
+        (4, 3, 2, 0, 0x4c00),
+    ];
+    // Try shallow blank proofs before the expensive prefix tables.
+    const EARLY_BLANK: &[CrossingPlan] = &[
+        (3, 1, 2, 2, 0x200),
+        (1, 1, 1, 0, 0x100),
+        (1, 2, 1, 0, 0x200),
+        (8, 1, 1, 2, 0x200),
+    ];
+    const BLANK: &[CrossingPlan] =
+        &[(4, 3, 2, 0, 0x300), (16, 1, 1, 2, 0x400)];
+    const ONE_SIDED: &[CrossingPlan] = &[
+        (2, 3, 3, 0, 0x600),
+        (3, 3, 2, 1, 0x800),
+        (3, 2, 2, 0, 0x1000),
+        (4, 3, 2, 0, 0x1000),
+        (6, 3, 2, 0, 0x1000),
+        (8, 2, 2, 0, 0x800),
+        // Try shallow summaries before larger translated blocks.
+        (2, 2, 1, 0, 0x100),
+        (3, 1, 1, 1, 0x300),
+        (2, 2, 1, 1, 0x300),
+        (2, 2, 2, 1, 0x500),
+        (1, 3, 2, 0, 0x600),
+        (3, 1, 2, 1, 0x400),
+        (2, 4, 2, 0, 0x4000),
+        (4, 4, 2, 1, 0x800),
+        (5, 3, 3, 1, 0x2000),
+    ];
+
+    fn from_configs<const S: usize, const C: usize>(
         instrs: &BkwInstrs<S, C>,
         configs: &[Config],
-    ) -> BackwardResult {
-        if result.is_refuted() {
-            return result;
-        }
+    ) -> Option<(Self, usize)> {
         #[expect(clippy::disallowed_names)]
         let colors = instrs
             .writers
@@ -5040,87 +5061,171 @@ impl RunCrossings {
             .rposition(|row| !row.is_empty())
             .map_or(1, |last| last + 1);
         if colors > 8 {
-            return result;
+            return None;
         }
         let mut targets = Dict::<_, Vec<_>>::new();
-        let mut blank_half = false;
-        let mut blank_tape = true;
-        let mut defined_target = false;
-        let mut multi_state_frontier = false;
         for cfg in configs {
-            let goal = BlockTarget::from_tape(&cfg.tape);
-            blank_half |= goal.blank_sides.contains(&true);
-            blank_tape &= goal.blank_sides == [true; 2];
             let slot =
                 (usize::from(cfg.state), usize::from(cfg.tape.scan));
-            let instr = instrs.get(slot.0, slot.1);
-            defined_target |= instr.is_some();
-            multi_state_frontier |= slot.1 == 0
-                && goal.blank_sides.contains(&true)
-                && instr.is_some_and(|(_, _, next)| next != slot.0);
-            targets.entry(slot).or_default().push(goal);
+            targets
+                .entry(slot)
+                .or_default()
+                .push(BlockTarget::from_tape(&cfg.tape));
         }
         let search = Self {
             targets,
             cell_bits: (colors - 1).bit_width().max(1) as usize,
         };
+        Some((search, colors))
+    }
+
+    fn early_probe<const S: usize, const C: usize>(
+        &self,
+        instrs: &BkwInstrs<S, C>,
+        halt: bool,
+    ) -> bool {
+        let plans = if halt {
+            Self::EARLY_HALT
+        } else {
+            Self::EARLY_BLANK
+        };
+        plans
+            .iter()
+            .any(|&plan| self.closes(instrs, plan, 0, [0; 2]).is_some())
+    }
+
+    fn finish<const S: usize, const C: usize>(
+        result: BackwardResult,
+        instrs: &BkwInstrs<S, C>,
+        prepared: &BkwPrepared<S, C>,
+    ) -> BackwardResult {
+        if result.is_refuted() {
+            return result;
+        }
+        let Some((search, colors)) =
+            Self::from_configs(instrs, &prepared.configs)
+        else {
+            return result;
+        };
+        let mut blank_half = false;
+        let mut blank_tape = true;
+        let mut defined_target = false;
+        let mut multi_state_frontier = false;
+        for (&slot, goals) in &search.targets {
+            let instr = instrs.get(slot.0, slot.1);
+            defined_target |= instr.is_some();
+            for goal in goals {
+                let one_blank = goal.blank_sides.contains(&true);
+                blank_half |= one_blank;
+                blank_tape &= goal.blank_sides == [true; 2];
+                multi_state_frontier |= slot.1 == 0
+                    && one_blank
+                    && instr.is_some_and(|(_, _, next)| next != slot.0);
+            }
+        }
         let Some(candidates) = search.candidate_colors(instrs, colors)
         else {
             return result;
         };
-        for tracked in candidates {
-            if search.closes(instrs, 1, 1, 2, 0, 512, tracked).is_some()
+        // Split repeated words by entry state or, for one-sided
+        // targets, by the balance of blank and nonblank pushes.
+        let history: &[(CrossingPlan, BlockHistory)] =
+            if !defined_target {
+                &[
+                    ((2, 1, 1, 0, 0x200), BlockHistory::Entry),
+                    ((3, 1, 1, 0, 0x400), BlockHistory::Entry),
+                ]
+            } else if blank_tape {
+                &[((1, 2, 1, 0, 0x800), BlockHistory::Entry)]
+            } else if blank_half && !multi_state_frontier {
+                &[((1, 1, 1, 0, 0x200), BlockHistory::InkBalance)]
+            } else {
+                &[]
+            };
+        for &(plan, mode) in history {
+            if search
+                .close_blocks(instrs, plan, 0, [0; 2], mode)
+                .is_some()
+            {
+                return Refuted(0);
+            }
+        }
+        for tracked in candidates.parity {
+            if search
+                .closes(instrs, (1, 1, 2, 0, 0x200), 0, tracked)
+                .is_some()
             {
                 return Refuted(0);
             }
         }
         if multi_state_frontier
             && search
-                .closes(instrs, 1, 3, 2, 0, 0x0600, [0; 2])
+                .closes(instrs, (1, 3, 2, 0, 0x600), 0, [0; 2])
                 .is_some()
         {
             return Refuted(0);
         }
-        // Keep the original target constraints throughout each independent
-        // closure. Short blocks retain run-count residues across reversals.
-        // Wider blocks execute more of an excursion exactly before a pop.
-        // Each plan is (cells per block, retained runs, modulus, offset, limit).
-        let plans: &[(usize, usize, u8, usize, usize)] =
-            if !defined_target {
-                &[
-                    (2, 3, 3, 0, 0x1000),
-                    (4, 3, 2, 0, 0x1000),
-                    (1, 3, 2, 0, 0x0400),
-                    (1, 3, 3, 0, 0x0800),
-                    (2, 2, 2, 0, 0x0800),
-                    (6, 3, 2, 0, 0x1000),
-                    (8, 2, 2, 0, 0x2000),
-                ]
-            } else if blank_tape {
-                &[(4, 3, 2, 0, 768)]
-            } else if blank_half && !multi_state_frontier {
-                &[
-                    (2, 3, 3, 0, 0x0600),
-                    (3, 3, 2, 1, 0x0800),
-                    (3, 2, 2, 0, 0x1000),
-                    (4, 3, 2, 0, 0x1000),
-                    (6, 3, 2, 0, 0x1000),
-                    (8, 2, 2, 0, 0x0800),
-                ]
-            } else if blank_half {
-                &[(2, 3, 3, 0, 0x0600), (3, 3, 2, 1, 0x0800)]
-            } else {
-                &[(2, 3, 3, 0, 256), (4, 3, 2, 0, 512)]
-            };
-        for &(width, depth, modulus, offset, limit) in plans {
+        // Preserve the original parity plans. A coarser run counter
+        // lets the balance close even when separate parities fragment it.
+        if let Some(tracked) = candidates.paired
+            && search
+                .closes(instrs, (1, 1, 1, 0, 0x100), 0, tracked)
+                .is_some()
+        {
+            return Refuted(0);
+        }
+        // Retry only after preparation removed targets.
+        if (!defined_target || blank_tape)
+            && prepared.configs.len() != prepared.early_probe_count
+            && search.early_probe(instrs, !defined_target)
+        {
+            return Refuted(0);
+        }
+        // Track the right-hand count of a color or the two-cell
+        // word [color, 0] without splitting runs by parity.
+        if !defined_target {
+            for color in 1..colors {
+                for width in 1..=2 {
+                    let plan = (width, 1, 1, width - 1, 0x100);
+                    if search
+                        .closes(instrs, plan, 0, [0, color])
+                        .is_some()
+                    {
+                        return Refuted(0);
+                    }
+                }
+            }
+        }
+        let plans: &[CrossingPlan] = if !defined_target {
             if search
-                .closes(
-                    instrs, width, depth, modulus, offset, limit,
-                    [0; 2],
-                )
+                .closes(instrs, (4, 1, 1, 2, 0x400), 2, [0; 2])
                 .is_some()
             {
                 return Refuted(0);
+            }
+            Self::UNDEFINED
+        } else if blank_tape {
+            Self::BLANK
+        } else if blank_half && !multi_state_frontier {
+            Self::ONE_SIDED
+        } else if blank_half {
+            &[(2, 3, 3, 0, 0x600), (3, 3, 2, 1, 0x800)]
+        } else {
+            &[(2, 3, 3, 0, 0x100), (4, 3, 2, 0, 0x200)]
+        };
+        for &plan in plans {
+            if search.closes(instrs, plan, 0, [0; 2]).is_some() {
+                return Refuted(0);
+            }
+        }
+        // Fold at either seam adjacent to the starting cell. A single
+        // frame now restores both fronts, even at unequal growth rates.
+        for (left, right) in [(1, 1), (1, 2), (2, 1)] {
+            for start in [left - 1, left] {
+                let plan = (left + right, 1, 1, start, 0x100);
+                if search.closes(instrs, plan, left, [0; 2]).is_some() {
+                    return Refuted(0);
+                }
             }
         }
         result
@@ -5133,20 +5238,21 @@ impl RunCrossings {
         &self,
         instrs: &BkwInstrs<S, C>,
         colors: usize,
-    ) -> Option<Vec<[usize; 2]>> {
-        const STEPS: usize = 384;
+    ) -> Option<BalanceCandidates> {
+        const STEPS: usize = 0x180;
         let mut tape = [0_usize; 2 * STEPS + 1];
         let mut head = STEPS;
         let mut state = 0;
         let mut printed = [false; 8];
         let mut counts = [[0_i16; 8]; 2];
+        let mut peaks = counts;
+        // Length of each half excluding the infinite blank suffix.
+        let mut lengths = [0_usize; 2];
         let mut ranges = [[(0_i16, 0_i16); 8]; 8];
         for _ in 0..STEPS {
             if let Some(goals) = self.targets.get(&(state, tape[head]))
             {
-                let blank = counts
-                    .each_ref()
-                    .map(|row| row[1..colors].iter().all(|&n| n == 0));
+                let blank = lengths.map(|len| len == 0);
                 let neighbors = [tape[head - 1], tape[head + 1]];
                 if goals.iter().any(|goal| {
                     goal.matches_neighbors(blank, neighbors)
@@ -5162,11 +5268,16 @@ impl RunCrossings {
             let pull = usize::from(right);
             tape[head] = print;
             head = if right { head + 1 } else { head - 1 };
-            if print != 0 {
+            let push = 1 - pull;
+            if print != 0 || lengths[push] > 0 {
                 printed[print] = true;
-                counts[1 - pull][print] += 1;
+                lengths[push] += 1;
+                counts[push][print] += 1;
+                peaks[push][print] =
+                    peaks[push][print].max(counts[push][print]);
             }
-            if tape[head] != 0 {
+            if lengths[pull] > 0 {
+                lengths[pull] -= 1;
                 counts[pull][tape[head]] -= 1;
             }
             state = next;
@@ -5180,9 +5291,31 @@ impl RunCrossings {
                 }
             }
         }
+        // A narrow difference between two varying counts suggests a
+        // balance worth checking. The sample never proves a refutation.
+        let mut paired = None;
         let mut ranked = Vec::new();
+        printed[0] = false;
         for (l, row) in ranges[..colors].iter().enumerate() {
             for (r, &(low, high)) in row[..colors].iter().enumerate() {
+                let spread = high - low;
+                if spread < peaks[0][l] + peaks[1][r] && spread <= 8 {
+                    let pair = [l, r].map(|c| {
+                        if c == 0 { INTERNAL_ZERO } else { c }
+                    });
+                    let score = (spread, pair);
+                    if paired.is_none_or(|best| score < best) {
+                        paired = Some(score);
+                    }
+                }
+                // Recover the original one-sided ranges: index zero in
+                // those plans means an identically zero counter.
+                let (low, high) = match (l, r) {
+                    (0, 0) => continue,
+                    (0, _) => (-peaks[1][r], 0),
+                    (_, 0) => (0, peaks[0][l]),
+                    _ => (low, high),
+                };
                 if (printed[l] || printed[r]) && low >= -8 && high <= 8
                 {
                     ranked.push((high - low, l == 0 || r == 0, [l, r]));
@@ -5190,34 +5323,62 @@ impl RunCrossings {
             }
         }
         ranked.sort_unstable();
-        Some(
-            ranked
-                .into_iter()
-                .take(4)
-                .map(|(_, _, pair)| pair)
-                .collect(),
-        )
+        let candidates = ranked
+            .into_iter()
+            .take(4)
+            .map(|(_, _, pair)| pair)
+            .collect();
+        Some(BalanceCandidates {
+            parity: candidates,
+            paired: paired.map(|(_, pair)| pair),
+        })
     }
 
     fn closes<const S: usize, const C: usize>(
         &self,
         instrs: &BkwInstrs<S, C>,
-        width: usize,
-        depth: usize,
-        modulus: u8,
-        initial_offset: usize,
-        limit: usize,
+        plan: CrossingPlan,
+        split: usize,
         tracked: [usize; 2],
+    ) -> Option<()> {
+        self.close_blocks(
+            instrs,
+            plan,
+            split,
+            tracked,
+            BlockHistory::None,
+        )
+    }
+
+    fn close_blocks<const S: usize, const C: usize>(
+        &self,
+        instrs: &BkwInstrs<S, C>,
+        (width, depth, modulus, initial_offset, limit): CrossingPlan,
+        split: usize,
+        tracked: [usize; 2],
+        history: BlockHistory,
     ) -> Option<()> {
         let bits = self.cell_bits;
         let cell_mask = (1_u64 << bits) - 1;
-        let word_bits = bits * width;
-        let word_mask = (1_u64 << word_bits) - 1;
+        // A zero split selects the ordinary linear grid. Otherwise
+        // each word stores a left and right track in tape order.
+        // Only the innermost word joins them across the split.
+        let folded = split != 0;
+        let word_bits = bits * width + usize::from(folded);
         let run_bits = word_bits + 2;
+        // A disabled plan contributes no proof. In particular, never
+        // truncate the retained context when the alphabet is large.
+        if run_bits * depth >= u64::BITS as usize {
+            return None;
+        }
+        let word_mask = (1_u64 << word_bits) - 1;
+        let seam = if folded { 1 << (bits * width) } else { 0 };
+        let left_mask = (1 << (bits * split)) - 1;
+        let right_mask = word_mask & !(left_mask | seam);
         let runs_mask = (1_u64 << (run_bits * depth)) - 1;
         type Entry = (usize, usize, u64, i8);
         let initial = CrossingNode {
-            slot: (0, initial_offset, 0, 0),
+            slot: (0, initial_offset, seam, 0),
             sides: [0; 2],
         };
         let mut seen = Set::new();
@@ -5259,30 +5420,50 @@ impl RunCrossings {
                     usize::try_from((word >> pos) & cell_mask).ok()?;
                 if let Some(goals) = self.targets.get(&(state, scan)) {
                     let before = word & ((1 << pos) - 1);
-                    let after = word >> (pos + bits);
-                    let left = if offset == 0 {
-                        (halves[0].runs & word_mask)
-                            >> (word_bits - bits)
+                    let after = (word & !seam) >> (pos + bits);
+                    if folded {
+                        // Inner words lie entirely toward the seam.
+                        // Outer words contribute one track per side.
+                        // Ignore neighbor constraints conservatively.
+                        let inner = halves[0].marks == 0;
+                        let outer = halves[1].marks;
+                        let left = before == 0
+                            && outer & 1 == 0
+                            && (offset < split || inner);
+                        let right = after == 0
+                            && outer & 2 == 0
+                            && (offset >= split || inner);
+                        if goals.iter().any(|goal| {
+                            (!goal.blank_sides[0] || left)
+                                && (!goal.blank_sides[1] || right)
+                        }) {
+                            return None;
+                        }
                     } else {
-                        word >> (pos - bits)
-                    } & cell_mask;
-                    let right_cell = if offset + 1 == width {
-                        halves[1].runs
-                    } else {
-                        after
-                    } & cell_mask;
-                    let blank = [
-                        before == 0 && halves[0].runs == 0,
-                        after == 0 && halves[1].runs == 0,
-                    ];
-                    let neighbors = [
-                        usize::try_from(left).ok()?,
-                        usize::try_from(right_cell).ok()?,
-                    ];
-                    if goals.iter().any(|goal| {
-                        goal.matches_neighbors(blank, neighbors)
-                    }) {
-                        return None;
+                        let left = if offset == 0 {
+                            (halves[0].runs & word_mask)
+                                >> (word_bits - bits)
+                        } else {
+                            word >> (pos - bits)
+                        } & cell_mask;
+                        let right_cell = if offset + 1 == width {
+                            halves[1].runs
+                        } else {
+                            after
+                        } & cell_mask;
+                        let blank = [
+                            before == 0 && halves[0].runs == 0,
+                            after == 0 && halves[1].runs == 0,
+                        ];
+                        let neighbors = [
+                            usize::try_from(left).ok()?,
+                            usize::try_from(right_cell).ok()?,
+                        ];
+                        if goals.iter().any(|goal| {
+                            goal.matches_neighbors(blank, neighbors)
+                        }) {
+                            return None;
+                        }
                     }
                 }
                 let Some((print, right, next)) =
@@ -5296,7 +5477,15 @@ impl RunCrossings {
                 if (right && offset + 1 == width)
                     || (!right && offset == 0)
                 {
-                    break right;
+                    // At either outer edge the next frame is farther
+                    // from the seam. At an unjoined split it is nearer.
+                    break folded || right;
+                }
+                if folded
+                    && word & seam == 0
+                    && offset + usize::from(right) == split
+                {
+                    break false;
                 }
                 offset = if right { offset + 1 } else { offset - 1 };
             };
@@ -5321,12 +5510,19 @@ impl RunCrossings {
                     | (1 << word_bits)
                     | word
             };
-            let added = u8::from(
-                tracked[push] != 0 && word == tracked[push] as u64,
-            );
-            let removed = u8::from(
-                tracked[pull] != 0 && pulled == tracked[pull] as u64,
-            );
+            // An internal zero has a nonblank somewhere beyond it.
+            // Zero padding at infinity never contributes to a count.
+            let matches =
+                |side: usize, block: u64, dirty: bool| match tracked
+                    [side]
+                {
+                    0 => false,
+                    INTERNAL_ZERO => block == 0 && dirty,
+                    color => block == color as u64,
+                };
+            let added = u8::from(matches(push, word, old.runs != 0));
+            let removed =
+                u8::from(matches(pull, pulled, source.runs != 0));
             let change = i8::from(added != 0) + i8::from(removed != 0);
             let balance =
                 balance + if right { change } else { -change };
@@ -5335,6 +5531,26 @@ impl RunCrossings {
             }
             let half = CountedHalf {
                 runs,
+                marks: if folded {
+                    old.marks
+                        | u8::from(word & left_mask != 0)
+                        | (u8::from(word & right_mask != 0) << 1)
+                } else {
+                    match history {
+                        BlockHistory::None => 0,
+                        // A vs other entry states on the pulled frame.
+                        BlockHistory::Entry => {
+                            (source.marks << 1)
+                                | u8::from(origin.0 != 0)
+                        },
+                        // Count pushes on this stack, including explicit
+                        // zeros. A pop restores the saved residue.
+                        BlockHistory::InkBalance => {
+                            (old.marks + if word == 0 { 1 } else { 3 })
+                                & 3
+                        },
+                    }
+                },
                 count: (old.count + added).min(2),
             };
             let id = *ids[push]
@@ -5348,13 +5564,16 @@ impl RunCrossings {
                     });
                     id
                 });
+            // Stay on the same track. With split zero only the
+            // right track exists, giving ordinary block entry.
+            let entry = match (offset < split, right) {
+                (true, true) => split - 1,
+                (false, true) => split,
+                (true, false) => 0,
+                (false, false) => width - 1,
+            };
             let mut next = CrossingNode {
-                slot: (
-                    state,
-                    if right { 0 } else { width - 1 },
-                    pulled,
-                    balance,
-                ),
+                slot: (state, entry, pulled, balance),
                 sides: [0; 2],
             };
             next.sides[push] = id;
@@ -5410,6 +5629,7 @@ struct CrossingContexts {
 }
 
 impl CrossingContexts {
+    const WRITER_ONLY: u8 = 1;
     const TWO_CELL_TAIL: u8 = 4;
     const BOUNDARY_HISTORY: u8 = 5;
     const ADJACENT_HISTORY: u8 = 6;
@@ -5834,7 +6054,8 @@ impl CrossingContexts {
         debug_assert!(
             MODULUS == 0
                 || histories
-                || (matches!(MODULUS, 2 | 3) && depth == 1)
+                || (matches!(MODULUS, Self::WRITER_ONLY | 2 | 3)
+                    && depth == 1)
                 || (MODULUS == Self::TWO_CELL_TAIL && depth == 2)
         );
         let binary_tail = MODULUS == Self::TWO_CELL_TAIL
@@ -6034,7 +6255,7 @@ impl CrossingContexts {
                     } else {
                         CrossingWrite::BoundaryHistory(bits)
                     }
-                } else if MODULUS == 3 {
+                } else if matches!(MODULUS, Self::WRITER_ONLY | 3) {
                     CrossingWrite::ByState(node.slot.0)
                 } else if MODULUS == 2 && !SPLIT_PARITY && scan != print
                 {
@@ -6313,9 +6534,8 @@ impl CrossingContexts {
                 let right = usize::from(r & 15);
                 let lp = (l >> 5) ^ Self::color_bit(left);
                 let rp = (r >> 5) ^ Self::color_bit(right);
-                let index = WinPossible::<S, C>::window_index(
-                    state, scan, left, right,
-                );
+                let index =
+                    bkw_window_index::<C>(state, scan, left, right);
                 let (sides, colors) = &mut masks[index];
                 let pair = (lp.count_ones() & 1)
                     | ((rp.count_ones() & 1) << 1);
@@ -6337,9 +6557,7 @@ impl CrossingContexts {
             }
         }
         windows.retain_exact_windows(|st, scan, left, right| {
-            let index = WinPossible::<S, C>::window_index(
-                st, scan, left, right,
-            );
+            let index = bkw_window_index::<C>(st, scan, left, right);
             masks[index].0 != 0
         })
     }
@@ -6359,7 +6577,7 @@ impl CrossingContexts {
         let mut masks = vec![0_u16; windows.side_mod3.len()];
         for (&(state, scan), pairs) in &self.by_slot {
             for &[left, right] in pairs {
-                let index = WinPossible::<S, C>::window_index(
+                let index = bkw_window_index::<C>(
                     state,
                     scan,
                     usize::from(left & 15),
@@ -6376,9 +6594,7 @@ impl CrossingContexts {
             *reached = *allowed;
         }
         windows.retain_exact_windows(|st, scan, left, right| {
-            masks[WinPossible::<S, C>::window_index(
-                st, scan, left, right,
-            )] != 0
+            masks[bkw_window_index::<C>(st, scan, left, right)] != 0
         })
     }
 
@@ -6821,6 +7037,7 @@ impl<const S: usize, const C: usize> PhaseFilters<S, C> {
 /// Forward facts and original targets shared across the search passes.
 #[expect(clippy::struct_excessive_bools)]
 struct BkwPrepared<const s: usize, const c: usize> {
+    early_probe_count: usize,
     pair_search: BlockWindowSearch<2>,
     regular_result: OnceCell<Option<usize>>,
     wide_windows: OnceCell<Option<FiveCellWindows>>,
@@ -8871,29 +9088,18 @@ fn quad_phase_prefix_heads(colors: u8) -> u64 {
     mask
 }
 
-fn visit_triple_successors<const S: usize, const C: usize>(
+fn visit_window_successors<const S: usize, const C: usize>(
     windows: &WinPossible<S, C>,
     source: &WindowSideSummary<C>,
     [left, right]: [usize; 2],
     (print, shift, next): (usize, Shift, usize),
     mut visit: impl FnMut(usize, usize, usize, usize, usize),
 ) {
-    if shift {
-        let mut exposed = source.pairs[RIGHT_SIDE][right]
-            & windows.right[next][right][print];
-        while exposed != 0 {
-            let color = exposed.trailing_zeros() as usize;
-            exposed &= exposed - 1;
-            visit(print, right, color, LEFT_SIDE, left);
-        }
-    } else {
-        let mut exposed = source.pairs[LEFT_SIDE][left]
-            & windows.left[next][left][print];
-        while exposed != 0 {
-            let color = exposed.trailing_zeros() as usize;
-            exposed &= exposed - 1;
-            visit(color, left, print, RIGHT_SIDE, right);
-        }
+    let step = WindowMove::new(shift, left, right, print);
+    let pushed = if shift { LEFT_SIDE } else { RIGHT_SIDE };
+    for color in set_bits(step.exposed(windows, next, source)) {
+        let [left, right] = step.neighbors(color);
+        visit(left, step.scan, right, pushed, step.buried);
     }
 }
 
@@ -9023,6 +9229,25 @@ where
         return None;
     }
 
+    let mut early_probe_count = 0;
+    let halt = configs.iter().all(|cfg| {
+        instrs
+            .get(usize::from(cfg.state), usize::from(cfg.tape.scan))
+            .is_none()
+    });
+    if (halt
+        || configs.iter().all(|cfg| {
+            BlockTarget::blank_sides(&cfg.tape) == [true; 2]
+        }))
+        && let Some((search, _)) =
+            RunCrossings::from_configs(instrs, &configs)
+    {
+        if search.early_probe(instrs, halt) {
+            return None;
+        }
+        early_probe_count = configs.len();
+    }
+
     let phase_filters = PhaseFilters::prepare(instrs, &mut configs)?;
 
     // Optional *sound* adjacency reachability filter.
@@ -9084,6 +9309,20 @@ where
         if contexts.refine_mod3(&mut win_possible) {
             initial_crossings = None;
             initial_any = None;
+        }
+    } else if let Some((contexts, ..)) =
+        CrossingContexts::build::<
+            { CrossingContexts::WRITER_ONLY },
+            false,
+            s,
+            c,
+        >(instrs, 1, &win_possible, 0x80, 0x200)
+    {
+        // Dropping the residue splits can let the writer graph close
+        // within budget. Only a complete graph can exclude a target.
+        configs.retain(|cfg| contexts.allows(cfg.state, &cfg.tape));
+        if configs.is_empty() {
+            return None;
         }
     }
 
@@ -9221,7 +9460,8 @@ where
         // Both independent prefix projections are now at the current window
         // fixed point. Reject targets before paying for stronger joint domains.
         configs.retain(|Config { state, tape }| {
-            tape.obeys_side_prefix_possible(*state, &prefixes)
+            TapeFacts::new(*state, tape)
+                .obeys_side_prefix_possible(&prefixes)
         });
         if configs.is_empty() {
             return None;
@@ -9232,14 +9472,14 @@ where
             &win_possible,
             &radius2_possible,
         );
-        if win_possible.refine_joint_short_reachability_relation(&joint)
-        {
+        if win_possible.refine_joint_windows(&joint.windows) {
             windows_refined = true;
             continue;
         }
 
         configs.retain(|Config { state, tape }| {
-            tape.obeys_joint_short_possible(*state, &joint)
+            TapeFacts::new(*state, tape)
+                .obeys_joint_short_possible(&joint)
         });
         if configs.is_empty() {
             return None;
@@ -9255,15 +9495,14 @@ where
                 &win_possible,
                 track_joint_run_parity,
             );
-        if win_possible
-            .refine_joint_side_prefix_reachability_relation(&joint_side)
-        {
+        if win_possible.refine_joint_windows(&joint_side.windows) {
             windows_refined = true;
             continue;
         }
 
         configs.retain(|Config { state, tape }| {
-            tape.obeys_joint_side_prefix_possible(*state, &joint_side)
+            TapeFacts::new(*state, tape)
+                .obeys_joint_side_prefix_possible(&joint_side, None)
         });
         if configs.is_empty() {
             return None;
@@ -9274,18 +9513,14 @@ where
                 instrs,
                 &win_possible,
             );
-        if win_possible
-            .refine_joint_side_word_reachability_relation(&joint_word)
-        {
+        if win_possible.refine_joint_windows(&joint_word.windows) {
             windows_refined = true;
             continue;
         }
 
         configs.retain(|Config { state, tape }| {
-            tape.obeys_joint_side_word_prefix_possible(
-                *state,
-                &joint_word,
-            )
+            TapeFacts::new(*state, tape)
+                .obeys_joint_side_word_prefix_possible(&joint_word)
         });
         if configs.is_empty() {
             return None;
@@ -9370,7 +9605,8 @@ where
     // cross-side product. If it already rejects every target, the joint
     // triple fixed point is pure overhead.
     configs.retain(|Config { state, tape }| {
-        tape.obeys_state_triples(*state, &side_triple_possible)
+        TapeFacts::new(*state, tape)
+            .obeys_state_triples(&side_triple_possible)
     });
 
     if configs.is_empty() {
@@ -9390,10 +9626,8 @@ where
     // matchers here would be redundant. Only the newly constructed joint
     // triple domain remains to check.
     configs.retain(|Config { state, tape }| {
-        tape.obeys_joint_state_triples(
-            *state,
-            &joint_side_triple_possible,
-        )
+        TapeFacts::new(*state, tape)
+            .obeys_joint_state_triples(&joint_side_triple_possible)
     });
 
     if configs.is_empty() {
@@ -9401,6 +9635,7 @@ where
     }
 
     Some(BkwPrepared {
+        early_probe_count,
         pair_search,
         regular_result: OnceCell::new(),
         wide_windows: OnceCell::new(),
@@ -9965,51 +10200,36 @@ fn step_instrs<const s: usize, const c: usize>(
         ) {
             continue;
         }
-        let mut triple_requirements =
-            TripleMatchRequirements::default();
-        if !tape.obeys_state_triples_cached(
-            state,
-            &prepared.side_triple_possible,
-            &mut triple_requirements,
-        ) || !tape.obeys_joint_state_triples_cached(
-            state,
-            &prepared.joint_side_triple_possible,
-            &mut triple_requirements,
-        ) || !tails_allow(
-            state,
-            &tape,
-            &prepared.blank_side_possible,
-            &prepared.color_tail_count,
-            &prepared.pair_tail_presence,
-        ) {
+        let facts = TapeFacts::new(state, &tape);
+        if !facts.obeys_state_triples(&prepared.side_triple_possible)
+            || !facts.obeys_joint_state_triples(
+                &prepared.joint_side_triple_possible,
+            )
+            || !tails_allow(
+                state,
+                &tape,
+                &prepared.blank_side_possible,
+                &prepared.color_tail_count,
+                &prepared.pair_tail_presence,
+            )
+        {
             continue;
         }
 
-        // The tiny joint prefix needs no compiled backward run/word
-        // requirements, so let it reject first.  The three richer prefix
-        // matchers below then share one lazily-built requirement bundle.
-        if !tape.obeys_joint_short_possible(
-            state,
-            &prepared.joint_short_possible,
-        ) {
-            continue;
-        }
-
-        let mut side_requirements = SideMatchRequirements::default();
-        if !tape.obeys_side_prefix_possible_cached(
-            state,
-            &prepared.side_prefix_possible,
-            &mut side_requirements,
-        ) || !tape.obeys_joint_side_prefix_possible_cached(
-            state,
-            &prepared.joint_side_prefix_possible,
-            &mut side_requirements,
-            Some(required_parity),
-        ) || !tape.obeys_joint_side_word_prefix_possible_cached(
-            state,
-            &prepared.joint_side_word_prefix_possible,
-            &mut side_requirements,
-        ) {
+        // Let the short prefix reject before compiling run and word requirements.
+        if !facts
+            .obeys_joint_short_possible(&prepared.joint_short_possible)
+            || !facts.obeys_side_prefix_possible(
+                &prepared.side_prefix_possible,
+            )
+            || !facts.obeys_joint_side_prefix_possible(
+                &prepared.joint_side_prefix_possible,
+                Some(required_parity),
+            )
+            || !facts.obeys_joint_side_word_prefix_possible(
+                &prepared.joint_side_word_prefix_possible,
+            )
+        {
             continue;
         }
 
@@ -10333,8 +10553,7 @@ impl<const s: usize, const c: usize> Prog<s, c> {
             possible.right[st][sc][l] |= 1_u64 << r;
             possible.left[st][sc][r] |= 1_u64 << l;
             possible.any[st][sc] = true;
-            let window =
-                WinPossible::<s, c>::window_index(st, sc, l, r);
+            let window = bkw_window_index::<c>(st, sc, l, r);
             possible.side_parity[window] |= fresh.parity;
             possible.side_parity_right[st][sc][l] |= fresh.parity;
             possible.side_parity_left[st][sc][r] |= fresh.parity;
@@ -10479,7 +10698,7 @@ impl<const s: usize, const c: usize> Prog<s, c> {
                 initial.colors[side] = 1;
                 initial.pairs[side][0] = 1;
             }
-            let index = SidePossible::<s, c>::index(0, 0, 0, 0);
+            let index = bkw_window_index::<c>(0, 0, 0, 0);
             possible.insert_window_by_index(index, initial);
         }
 
@@ -10555,15 +10774,14 @@ impl<const s: usize, const c: usize> Prog<s, c> {
         // whole-side summary actually gains information. The previous
         // implementation rescanned every transition and every C^2 source
         // window after any merge anywhere in the lattice.
-        let initial_index = SidePossible::<s, c>::index(0, 0, 0, 0);
+        let initial_index = bkw_window_index::<c>(0, 0, 0, 0);
         let mut queued = vec![false; possible.slot_count()];
         let mut q = VecDeque::new();
         queued[initial_index] = true;
         q.push_back((0_usize, 0_usize, 0_usize, 0_usize));
 
         while let Some((st, sc, left, right)) = q.pop_front() {
-            let index =
-                SidePossible::<s, c>::index(st, sc, left, right);
+            let index = bkw_window_index::<c>(st, sc, left, right);
             queued[index] = false;
 
             let source = *possible.window_by_index(index);
@@ -10573,69 +10791,30 @@ impl<const s: usize, const c: usize> Prog<s, c> {
                 continue;
             };
 
-            if shift {
-                // Move R:
-                //   (left, scan, right) -> (print, right, new_right)
-                // The old right side knows which colors can follow its exact
-                // nearest color `right`; intersect that with the target
-                // 3-cell window relation.
-                let mut new_rights = source.pairs[RIGHT_SIDE][right]
-                    & win_possible.right[ns][right][pr];
-
-                while new_rights != 0 {
-                    let new_right =
-                        new_rights.trailing_zeros() as usize;
-                    new_rights &= new_rights - 1;
-
-                    let target_index = SidePossible::<s, c>::index(
-                        ns, right, pr, new_right,
-                    );
-                    let changed = merge(
+            visit_window_successors(
+                win_possible,
+                &source,
+                [left, right],
+                (pr, shift, ns),
+                |left, scan, right, push_side, old_neighbor| {
+                    let target =
+                        bkw_window_index::<c>(ns, scan, left, right);
+                    if merge(
                         &mut possible,
-                        target_index,
+                        target,
                         source,
-                        LEFT_SIDE,
+                        push_side,
                         pr,
+                        old_neighbor,
                         left,
-                        pr,
-                        new_right,
-                    );
-
-                    if changed && !queued[target_index] {
-                        queued[target_index] = true;
-                        q.push_back((ns, right, pr, new_right));
-                    }
-                }
-            } else {
-                // Move L:
-                //   (left, scan, right) -> (new_left, left, print)
-                let mut new_lefts = source.pairs[LEFT_SIDE][left]
-                    & win_possible.left[ns][left][pr];
-
-                while new_lefts != 0 {
-                    let new_left = new_lefts.trailing_zeros() as usize;
-                    new_lefts &= new_lefts - 1;
-
-                    let target_index = SidePossible::<s, c>::index(
-                        ns, left, new_left, pr,
-                    );
-                    let changed = merge(
-                        &mut possible,
-                        target_index,
-                        source,
-                        RIGHT_SIDE,
-                        pr,
                         right,
-                        new_left,
-                        pr,
-                    );
-
-                    if changed && !queued[target_index] {
-                        queued[target_index] = true;
-                        q.push_back((ns, left, new_left, pr));
+                    ) && !queued[target]
+                    {
+                        queued[target] = true;
+                        q.push_back((ns, scan, left, right));
                     }
-                }
-            }
+                },
+            );
         }
 
         possible
@@ -10674,16 +10853,13 @@ impl<const s: usize, const c: usize> Prog<s, c> {
         let slot_count = s * c * c * c;
         let mut queued = vec![false; slot_count];
         let mut q = VecDeque::new();
-        let initial =
-            SideTriplePossible::<s, c>::window_index(0, 0, 0, 0);
+        let initial = bkw_window_index::<c>(0, 0, 0, 0);
         queued[initial] = true;
         q.push_back((0_usize, 0_usize, 0_usize, 0_usize));
 
         while let Some((st, scan, left, right)) = q.pop_front() {
             let source_window =
-                SideTriplePossible::<s, c>::window_index(
-                    st, scan, left, right,
-                );
+                bkw_window_index::<c>(st, scan, left, right);
             queued[source_window] = false;
 
             let source_side = sides.window(st, scan, left, right);
@@ -10702,13 +10878,12 @@ impl<const s: usize, const c: usize> Prog<s, c> {
                  target_right: usize,
                  push_side: usize,
                  old_neighbor: usize| {
-                    let target_window =
-                        SideTriplePossible::<s, c>::window_index(
-                            next_state,
-                            target_scan,
-                            target_left,
-                            target_right,
-                        );
+                    let target_window = bkw_window_index::<c>(
+                        next_state,
+                        target_scan,
+                        target_left,
+                        target_right,
+                    );
                     let mut changed = false;
 
                     // Every triple wholly inside an old side remains a sound
@@ -10774,7 +10949,7 @@ impl<const s: usize, const c: usize> Prog<s, c> {
                     }
                 };
 
-            visit_triple_successors(
+            visit_window_successors(
                 windows,
                 source_side,
                 [left, right],
@@ -10810,16 +10985,13 @@ impl<const s: usize, const c: usize> Prog<s, c> {
         let slot_count = s * c * c * c;
         let mut queued = vec![false; slot_count];
         let mut q = VecDeque::new();
-        let initial =
-            JointSideTriplePossible::<s, c>::window_index(0, 0, 0, 0);
+        let initial = bkw_window_index::<c>(0, 0, 0, 0);
         queued[initial] = true;
         q.push_back((0_usize, 0_usize, 0_usize, 0_usize));
 
         while let Some((st, scan, left, right)) = q.pop_front() {
             let source_window =
-                JointSideTriplePossible::<s, c>::window_index(
-                    st, scan, left, right,
-                );
+                bkw_window_index::<c>(st, scan, left, right);
             queued[source_window] = false;
 
             let source_side = sides.window(st, scan, left, right);
@@ -10845,13 +11017,12 @@ impl<const s: usize, const c: usize> Prog<s, c> {
                  target_right: usize,
                  push_side: usize,
                  old_neighbor: usize| {
-                    let target_window =
-                        JointSideTriplePossible::<s, c>::window_index(
-                            next_state,
-                            target_scan,
-                            target_left,
-                            target_right,
-                        );
+                    let target_window = bkw_window_index::<c>(
+                        next_state,
+                        target_scan,
+                        target_left,
+                        target_right,
+                    );
                     let mut changed = possible.copy_window(
                         st,
                         scan,
@@ -10863,11 +11034,9 @@ impl<const s: usize, const c: usize> Prog<s, c> {
                         target_right,
                     );
 
-                    let mut boundary =
-                        source_side.pairs[push_side][old_neighbor];
-                    while boundary != 0 {
-                        let far = boundary.trailing_zeros() as usize;
-                        boundary &= boundary - 1;
+                    for far in set_bits(
+                        source_side.pairs[push_side][old_neighbor],
+                    ) {
                         let new_id =
                             JointSideTriplePossible::<s, c>::triple_id(
                                 print,
@@ -10875,36 +11044,26 @@ impl<const s: usize, const c: usize> Prog<s, c> {
                                 far,
                             );
 
-                        if push_side == LEFT_SIDE {
-                            let mut opposite = source_right_triples;
-                            while opposite != 0 {
-                                let right_id =
-                                    opposite.trailing_zeros() as usize;
-                                opposite &= opposite - 1;
-                                changed |= possible.insert_ids(
-                                    next_state,
-                                    target_scan,
-                                    target_left,
-                                    target_right,
-                                    new_id,
-                                    right_id,
-                                );
-                            }
+                        let opposite = if push_side == LEFT_SIDE {
+                            source_right_triples
                         } else {
-                            let mut opposite = source_left_triples;
-                            while opposite != 0 {
-                                let left_id =
-                                    opposite.trailing_zeros() as usize;
-                                opposite &= opposite - 1;
-                                changed |= possible.insert_ids(
-                                    next_state,
-                                    target_scan,
-                                    target_left,
-                                    target_right,
-                                    left_id,
-                                    new_id,
-                                );
-                            }
+                            source_left_triples
+                        };
+                        for other in set_bits(opposite) {
+                            let (left_id, right_id) =
+                                if push_side == LEFT_SIDE {
+                                    (new_id, other)
+                                } else {
+                                    (other, new_id)
+                                };
+                            changed |= possible.insert_ids(
+                                next_state,
+                                target_scan,
+                                target_left,
+                                target_right,
+                                left_id,
+                                right_id,
+                            );
                         }
                     }
 
@@ -10919,7 +11078,7 @@ impl<const s: usize, const c: usize> Prog<s, c> {
                     }
                 };
 
-            visit_triple_successors(
+            visit_window_successors(
                 windows,
                 source_side,
                 [left, right],
@@ -10941,7 +11100,6 @@ impl<const s: usize, const c: usize> Prog<s, c> {
     /// from the prefix. Once two complete runs have been retained, the next
     /// run is kept as a cheap color + 1/2+ spill before farther structure
     /// finally degrades to exact blank/dirty status.
-    #[expect(clippy::cast_possible_truncation)]
     fn side_run_prefix_possible_from_blank(
         instrs: &BkwInstrs<s, c>,
         windows: &WinPossible<s, c>,
@@ -10970,17 +11128,12 @@ impl<const s: usize, const c: usize> Prog<s, c> {
 
                         let source =
                             sides.window(st, scan, left, right);
-                        let index =
-                            SidePrefixPossible::<s, c>::window_index(
-                                st, scan, left, right,
-                            );
-                        exposed[index] = if shift {
-                            source.pairs[RIGHT_SIDE][right]
-                                & windows.right[tr][right][print]
-                        } else {
-                            source.pairs[LEFT_SIDE][left]
-                                & windows.left[tr][left][print]
-                        };
+                        let index = bkw_window_index::<c>(
+                            st, scan, left, right,
+                        );
+                        exposed[index] =
+                            WindowMove::new(shift, left, right, print)
+                                .exposed(windows, tr, source);
                     }
                 }
             }
@@ -10990,79 +11143,77 @@ impl<const s: usize, const c: usize> Prog<s, c> {
         let mut q = VecDeque::new();
         let mut seen_specific: Set<(usize, SidePrefix)> = Set::new();
 
-        let mut push =
-            |side: usize,
-             st: usize,
-             scan: usize,
-             left: usize,
-             right: usize,
-             prefix: SidePrefix,
-             possible: &mut SidePrefixPossible<s, c>,
-             q: &mut VecDeque<SidePrefixNode>| {
-                if windows.right[st][scan][left] & (1_u64 << right) == 0
+        let mut push = |side: usize,
+                        st: usize,
+                        scan: usize,
+                        left: usize,
+                        right: usize,
+                        prefix: SidePrefix,
+                        possible: &mut SidePrefixPossible<s, c>,
+                        q: &mut VecDeque<
+            SidePrefixNode<SidePrefix>,
+        >| {
+            if windows.right[st][scan][left] & (1_u64 << right) == 0 {
+                return;
+            }
+
+            // Keep the independent projection at the previous precision
+            // level. Fourth-run color is reserved for the same-witness
+            // joint product, where it can actually add correlation.
+            let prefix = prefix.widen_far_color();
+
+            let index = SidePrefixPossible::<s, c>::index(
+                st, scan, left, right, side,
+            );
+            let flags = possible.flags[index];
+
+            // Once both broad alternatives are present, this exact side is
+            // universal and no later prefix can add information.
+            if flags == SIDE_PREFIX_UNCONSTRAINED {
+                return;
+            }
+
+            let blank = prefix == SidePrefix::blank();
+            let dirty_unknown = prefix == SidePrefix::dirty_unknown();
+
+            if blank {
+                if flags & SIDE_PREFIX_HAS_BLANK != 0 {
+                    return;
+                }
+                possible.flags[index] |= SIDE_PREFIX_HAS_BLANK;
+            } else if dirty_unknown {
+                if flags & SIDE_PREFIX_HAS_DIRTY_UNKNOWN != 0 {
+                    return;
+                }
+
+                // `dirty_unknown()` subsumes every specific dirty prefix. The
+                // only incomparable alternative is exact blank, so discard all
+                // specifics in one pass and remember the broad state in a flag.
+                possible.flags[index] |= SIDE_PREFIX_HAS_DIRTY_UNKNOWN;
+                possible.windows[index]
+                    .retain(|&old| old == SidePrefix::blank());
+            } else {
+                // Any specific nonblank prefix is already covered by the broad
+                // dirty alternative. Otherwise only exact deduplication is
+                // needed; there are no other subsumption relations.
+                if flags & SIDE_PREFIX_HAS_DIRTY_UNKNOWN != 0
+                    || !seen_specific.insert((index, prefix))
                 {
                     return;
                 }
+            }
 
-                // Keep the independent projection at the previous precision
-                // level. Fourth-run color is reserved for the same-witness
-                // joint product, where it can actually add correlation.
-                let prefix = prefix.widen_far_color();
+            possible.windows[index].push(prefix);
 
-                let index = SidePrefixPossible::<s, c>::index(
-                    st, scan, left, right, side,
-                );
-                let flags = possible.flags[index];
-
-                // Once both broad alternatives are present, this exact side is
-                // universal and no later prefix can add information.
-                if flags == SIDE_PREFIX_UNCONSTRAINED {
-                    return;
-                }
-
-                let blank = prefix == SidePrefix::blank();
-                let dirty_unknown =
-                    prefix == SidePrefix::dirty_unknown();
-
-                if blank {
-                    if flags & SIDE_PREFIX_HAS_BLANK != 0 {
-                        return;
-                    }
-                    possible.flags[index] |= SIDE_PREFIX_HAS_BLANK;
-                } else if dirty_unknown {
-                    if flags & SIDE_PREFIX_HAS_DIRTY_UNKNOWN != 0 {
-                        return;
-                    }
-
-                    // `dirty_unknown()` subsumes every specific dirty prefix. The
-                    // only incomparable alternative is exact blank, so discard all
-                    // specifics in one pass and remember the broad state in a flag.
-                    possible.flags[index] |=
-                        SIDE_PREFIX_HAS_DIRTY_UNKNOWN;
-                    possible.windows[index]
-                        .retain(|&old| old == SidePrefix::blank());
-                } else {
-                    // Any specific nonblank prefix is already covered by the broad
-                    // dirty alternative. Otherwise only exact deduplication is
-                    // needed; there are no other subsumption relations.
-                    if flags & SIDE_PREFIX_HAS_DIRTY_UNKNOWN != 0
-                        || !seen_specific.insert((index, prefix))
-                    {
-                        return;
-                    }
-                }
-
-                possible.windows[index].push(prefix);
-
-                q.push_back(SidePrefixNode {
-                    side,
-                    st,
-                    scan,
-                    left,
-                    right,
-                    prefix,
-                });
-            };
+            q.push_back(SidePrefixNode {
+                side,
+                st,
+                scan,
+                left,
+                right,
+                prefix,
+            });
+        };
 
         for side in [LEFT_SIDE, RIGHT_SIDE] {
             push(
@@ -11100,122 +11251,31 @@ impl<const s: usize, const c: usize> Prog<s, c> {
                 continue;
             }
 
-            let Some((print, shift, tr)) = trans[st][scan] else {
-                continue;
-            };
-
-            match (side, shift) {
-                // Track the left side while moving Right: the printed old head
-                // becomes the new immediate neighbor and the old left neighbor
-                // is prepended to the retained tail.
-                (LEFT_SIDE, true) => {
-                    let window =
-                        SidePrefixPossible::<s, c>::window_index(
-                            st, scan, left, right,
-                        );
-                    let new_rights = exposed[window];
-                    prefix.for_each_prepend(
-                        left as Color,
-                        |next_prefix| {
-                            let mut colors = new_rights;
-                            while colors != 0 {
-                                let new_right =
-                                    colors.trailing_zeros() as usize;
-                                colors &= colors - 1;
-                                push(
-                                    side,
-                                    tr,
-                                    right,
-                                    print,
-                                    new_right,
-                                    next_prefix,
-                                    &mut possible,
-                                    &mut q,
-                                );
-                            }
-                        },
+            node.successors(
+                trans,
+                &exposed,
+                |next, scan, left, right, prefix| {
+                    push(
+                        side,
+                        next,
+                        scan,
+                        left,
+                        right,
+                        prefix,
+                        &mut possible,
+                        &mut q,
                     );
                 },
-
-                // Track the left side while moving Left: old `left` becomes
-                // scanned and one cell from its farther tail becomes the new
-                // immediate left neighbor.
-                (LEFT_SIDE, false) => {
-                    prefix.for_each_pull::<c>(
-                        |new_left, next_prefix| {
-                            push(
-                                side,
-                                tr,
-                                left,
-                                usize::from(new_left),
-                                print,
-                                next_prefix,
-                                &mut possible,
-                                &mut q,
-                            );
-                        },
-                    );
-                },
-
-                // Right-side symmetric cases.
-                (RIGHT_SIDE, false) => {
-                    let window =
-                        SidePrefixPossible::<s, c>::window_index(
-                            st, scan, left, right,
-                        );
-                    let new_lefts = exposed[window];
-                    prefix.for_each_prepend(
-                        right as Color,
-                        |next_prefix| {
-                            let mut colors = new_lefts;
-                            while colors != 0 {
-                                let new_left =
-                                    colors.trailing_zeros() as usize;
-                                colors &= colors - 1;
-                                push(
-                                    side,
-                                    tr,
-                                    left,
-                                    new_left,
-                                    print,
-                                    next_prefix,
-                                    &mut possible,
-                                    &mut q,
-                                );
-                            }
-                        },
-                    );
-                },
-                (RIGHT_SIDE, true) => {
-                    prefix.for_each_pull::<c>(
-                        |new_right, next_prefix| {
-                            push(
-                                side,
-                                tr,
-                                right,
-                                print,
-                                usize::from(new_right),
-                                next_prefix,
-                                &mut possible,
-                                &mut q,
-                            );
-                        },
-                    );
-                },
-                _ => unreachable!(),
-            }
+            );
         }
 
         (possible, exposed)
     }
 
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::excessive_nesting
-    )]
+    #[expect(clippy::excessive_nesting)]
     fn populate_side_word_prefix_possible_from_blank(
         windows: &WinPossible<s, c>,
-        trans: &[[Option<(usize, Shift, usize)>; c]; s],
+        trans: &Transitions<s, c>,
         exposed: &[u64],
         possible: &mut SidePrefixPossible<s, c>,
     ) {
@@ -11228,149 +11288,144 @@ impl<const s: usize, const c: usize> Prog<s, c> {
         // conjunct.
         let mut word_q = VecDeque::new();
 
-        let push_word =
-            |side: usize,
-             st: usize,
-             scan: usize,
-             left: usize,
-             right: usize,
-             prefix: SideWordPrefix,
-             possible: &mut SidePrefixPossible<s, c>,
-             q: &mut VecDeque<SideWordPrefixNode>| {
-                if windows.right[st][scan][left] & (1_u64 << right) == 0
+        let push_word = |side: usize,
+                         st: usize,
+                         scan: usize,
+                         left: usize,
+                         right: usize,
+                         prefix: SideWordPrefix,
+                         possible: &mut SidePrefixPossible<s, c>,
+                         q: &mut VecDeque<
+            SidePrefixNode<SideWordPrefix>,
+        >| {
+            if windows.right[st][scan][left] & (1_u64 << right) == 0 {
+                return;
+            }
+
+            let index = SidePrefixPossible::<s, c>::index(
+                st, scan, left, right, side,
+            );
+            let flags = possible.word_flags[index];
+
+            // A fully unknown side is the top element of this word
+            // projection; once reached, no more-specific alternative can
+            // strengthen that exact window/side.
+            if flags & 0b100 != 0 || flags & 0b011 == 0b011 {
+                return;
+            }
+
+            if prefix.is_unconstrained() {
+                possible.word_flags[index] |= 0b100;
+                possible.word_windows[index].clear();
+            } else if prefix.is_blank() {
+                if flags & 0b001 != 0 {
+                    return;
+                }
+                possible.word_flags[index] |= 0b001;
+            } else if prefix.is_dirty_unknown() {
+                if flags & 0b010 != 0 {
+                    return;
+                }
+                possible.word_flags[index] |= 0b010;
+                possible.word_windows[index].retain(|old| {
+                    old.is_blank() || !old.definitely_dirty()
+                });
+            } else if flags & 0b010 != 0 && prefix.definitely_dirty() {
+                return;
+            } else {
+                // The word lattice deliberately has no unbounded global
+                // `seen`: a 24-cell exact literal domain can otherwise
+                // explode combinatorially. Dedup in the small local
+                // antichain instead.
+                if possible.word_windows[index]
+                    .iter()
+                    .copied()
+                    .any(|old| old.subsumes(prefix))
                 {
                     return;
                 }
 
-                let index = SidePrefixPossible::<s, c>::index(
-                    st, scan, left, right, side,
-                );
-                let flags = possible.word_flags[index];
+                possible.word_windows[index]
+                    .retain(|old| !prefix.subsumes(*old));
 
-                // A fully unknown side is the top element of this word
-                // projection; once reached, no more-specific alternative can
-                // strengthen that exact window/side.
-                if flags & 0b100 != 0 || flags & 0b011 == 0b011 {
-                    return;
-                }
-
-                if prefix.is_unconstrained() {
-                    possible.word_flags[index] |= 0b100;
-                    possible.word_windows[index].clear();
-                } else if prefix.is_blank() {
-                    if flags & 0b001 != 0 {
-                        return;
-                    }
-                    possible.word_flags[index] |= 0b001;
-                } else if prefix.is_dirty_unknown() {
-                    if flags & 0b010 != 0 {
-                        return;
-                    }
-                    possible.word_flags[index] |= 0b010;
-                    possible.word_windows[index].retain(|old| {
-                        old.is_blank() || !old.definitely_dirty()
-                    });
-                } else if flags & 0b010 != 0
-                    && prefix.definitely_dirty()
+                if possible.word_windows[index].len()
+                    >= SIDE_WORD_MAX_ALTS_PER_WINDOW
                 {
-                    return;
-                } else {
-                    // The word lattice deliberately has no unbounded global
-                    // `seen`: a 24-cell exact literal domain can otherwise
-                    // explode combinatorially. Dedup in the small local
-                    // antichain instead.
-                    if possible.word_windows[index]
-                        .iter()
-                        .copied()
-                        .any(|old| old.subsumes(prefix))
-                    {
-                        return;
-                    }
+                    // If a broad blank/dirty alternative is already
+                    // present, joining it with another specific prefix
+                    // yields full unknown immediately. Otherwise retain
+                    // the longest cell prefix guaranteed by every exact
+                    // alternative. `from_literal` can promote that common
+                    // prefix straight back to a periodic word.
+                    let joined = if flags != 0 {
+                        SideWordPrefix::unknown()
+                    } else {
+                        let mut cells = [0; SIDE_WORD_LITERAL_CELLS];
+                        let mut common = prefix
+                            .guaranteed_len()
+                            .min(SIDE_WORD_LITERAL_CELLS);
 
-                    possible.word_windows[index]
-                        .retain(|old| !prefix.subsumes(*old));
+                        for old in &possible.word_windows[index] {
+                            common = common.min(old.guaranteed_len());
+                        }
 
-                    if possible.word_windows[index].len()
-                        >= SIDE_WORD_MAX_ALTS_PER_WINDOW
-                    {
-                        // If a broad blank/dirty alternative is already
-                        // present, joining it with another specific prefix
-                        // yields full unknown immediately. Otherwise retain
-                        // the longest cell prefix guaranteed by every exact
-                        // alternative. `from_literal` can promote that common
-                        // prefix straight back to a periodic word.
-                        let joined = if flags != 0 {
+                        let mut keep = 0_usize;
+                        while keep < common {
+                            let Some(color) =
+                                prefix.guaranteed_cell(keep)
+                            else {
+                                break;
+                            };
+                            if possible.word_windows[index].iter().any(
+                                |old| {
+                                    old.guaranteed_cell(keep)
+                                        != Some(color)
+                                },
+                            ) {
+                                break;
+                            }
+                            cells[keep] = color;
+                            keep += 1;
+                        }
+
+                        if keep == 0 {
                             SideWordPrefix::unknown()
                         } else {
-                            let mut cells =
-                                [0; SIDE_WORD_LITERAL_CELLS];
-                            let mut common = prefix
-                                .guaranteed_len()
-                                .min(SIDE_WORD_LITERAL_CELLS);
-
-                            for old in &possible.word_windows[index] {
-                                common =
-                                    common.min(old.guaranteed_len());
-                            }
-
-                            let mut keep = 0_usize;
-                            while keep < common {
-                                let Some(color) =
-                                    prefix.guaranteed_cell(keep)
-                                else {
-                                    break;
-                                };
-                                if possible.word_windows[index]
-                                    .iter()
-                                    .any(|old| {
-                                        old.guaranteed_cell(keep)
-                                            != Some(color)
-                                    })
-                                {
-                                    break;
-                                }
-                                cells[keep] = color;
-                                keep += 1;
-                            }
-
-                            if keep == 0 {
-                                SideWordPrefix::unknown()
-                            } else {
-                                SideWordPrefix::from_literal(
-                                    cells,
-                                    keep,
-                                    SideWordTail::Unknown,
-                                )
-                            }
-                        };
-
-                        possible.word_windows[index].clear();
-                        if joined.is_unconstrained() {
-                            possible.word_flags[index] |= 0b100;
+                            SideWordPrefix::from_literal(
+                                cells,
+                                keep,
+                                SideWordTail::Unknown,
+                            )
                         }
-                        possible.word_windows[index].push(joined);
-                        q.push_back(SideWordPrefixNode {
-                            side,
-                            st,
-                            scan,
-                            left,
-                            right,
-                            prefix: joined,
-                        });
-                        return;
-                    }
-                }
+                    };
 
-                possible.word_windows[index].push(prefix);
-                q.push_back(SideWordPrefixNode {
-                    side,
-                    st,
-                    scan,
-                    left,
-                    right,
-                    prefix,
-                });
-            };
+                    possible.word_windows[index].clear();
+                    if joined.is_unconstrained() {
+                        possible.word_flags[index] |= 0b100;
+                    }
+                    possible.word_windows[index].push(joined);
+                    q.push_back(SidePrefixNode {
+                        side,
+                        st,
+                        scan,
+                        left,
+                        right,
+                        prefix: joined,
+                    });
+                    return;
+                }
+            }
+
+            possible.word_windows[index].push(prefix);
+            q.push_back(SidePrefixNode {
+                side,
+                st,
+                scan,
+                left,
+                right,
+                prefix,
+            });
+        };
 
         for side in [LEFT_SIDE, RIGHT_SIDE] {
             push_word(
@@ -11386,7 +11441,7 @@ impl<const s: usize, const c: usize> Prog<s, c> {
         }
 
         while let Some(node) = word_q.pop_front() {
-            let SideWordPrefixNode {
+            let SidePrefixNode {
                 side,
                 st,
                 scan,
@@ -11419,92 +11474,22 @@ impl<const s: usize, const c: usize> Prog<s, c> {
                 continue;
             }
 
-            let Some((print, shift, tr)) = trans[st][scan] else {
-                continue;
-            };
-
-            match (side, shift) {
-                (LEFT_SIDE, true) => {
-                    let window =
-                        SidePrefixPossible::<s, c>::window_index(
-                            st, scan, left, right,
-                        );
-                    let new_rights = exposed[window];
-                    let next_prefix = prefix.prepend(left as Color);
-                    let mut colors = new_rights;
-                    while colors != 0 {
-                        let new_right =
-                            colors.trailing_zeros() as usize;
-                        colors &= colors - 1;
-                        push_word(
-                            side,
-                            tr,
-                            right,
-                            print,
-                            new_right,
-                            next_prefix,
-                            possible,
-                            &mut word_q,
-                        );
-                    }
-                },
-                (LEFT_SIDE, false) => {
-                    prefix.for_each_pull::<c>(
-                        |new_left, next_prefix| {
-                            push_word(
-                                side,
-                                tr,
-                                left,
-                                usize::from(new_left),
-                                print,
-                                next_prefix,
-                                possible,
-                                &mut word_q,
-                            );
-                        },
+            node.successors(
+                trans,
+                exposed,
+                |next, scan, left, right, prefix| {
+                    push_word(
+                        side,
+                        next,
+                        scan,
+                        left,
+                        right,
+                        prefix,
+                        possible,
+                        &mut word_q,
                     );
                 },
-                (RIGHT_SIDE, false) => {
-                    let window =
-                        SidePrefixPossible::<s, c>::window_index(
-                            st, scan, left, right,
-                        );
-                    let new_lefts = exposed[window];
-                    let next_prefix = prefix.prepend(right as Color);
-                    let mut colors = new_lefts;
-                    while colors != 0 {
-                        let new_left = colors.trailing_zeros() as usize;
-                        colors &= colors - 1;
-                        push_word(
-                            side,
-                            tr,
-                            left,
-                            new_left,
-                            print,
-                            next_prefix,
-                            possible,
-                            &mut word_q,
-                        );
-                    }
-                },
-                (RIGHT_SIDE, true) => {
-                    prefix.for_each_pull::<c>(
-                        |new_right, next_prefix| {
-                            push_word(
-                                side,
-                                tr,
-                                right,
-                                print,
-                                usize::from(new_right),
-                                next_prefix,
-                                possible,
-                                &mut word_q,
-                            );
-                        },
-                    );
-                },
-                _ => unreachable!(),
-            }
+            );
         }
     }
 }
@@ -11545,7 +11530,7 @@ impl<const S: usize, const C: usize> Prog<S, C> {
                     return;
                 }
 
-                let index = JointShortPossible::<S, C>::index(
+                let index = bkw_window_index::<C>(
                     node.st, node.scan, node.left, node.right,
                 );
                 possible.windows[index].push(node.prefix);
@@ -11571,51 +11556,27 @@ impl<const S: usize, const C: usize> Prog<S, C> {
                 continue;
             };
 
-            if shift {
-                let new_left_tail =
-                    node.prefix.left.prepend(node.left as Color);
-                node.prefix.right.for_each_pull::<C>(
-                    |new_right, new_right_tail| {
-                        push(
-                            JointShortNode {
-                                st: tr,
-                                scan: node.right,
-                                left: print,
-                                right: usize::from(new_right),
-                                prefix: JointShortPrefix {
-                                    left: new_left_tail,
-                                    right: new_right_tail,
-                                },
-                            },
-                            &mut possible,
-                            &mut seen,
-                            &mut q,
-                        );
+            let step =
+                WindowMove::new(shift, node.left, node.right, print);
+            let [pushed, pulled] =
+                step.orient(node.prefix.left, node.prefix.right);
+            let pushed = pushed.prepend(step.buried as Color);
+            pulled.for_each_pull::<C>(|color, tail| {
+                let [left, right] = step.neighbors(usize::from(color));
+                let [l, r] = step.orient(pushed, tail);
+                push(
+                    JointShortNode {
+                        st: tr,
+                        scan: step.scan,
+                        left,
+                        right,
+                        prefix: JointShortPrefix { left: l, right: r },
                     },
+                    &mut possible,
+                    &mut seen,
+                    &mut q,
                 );
-            } else {
-                let new_right_tail =
-                    node.prefix.right.prepend(node.right as Color);
-                node.prefix.left.for_each_pull::<C>(
-                    |new_left, new_left_tail| {
-                        push(
-                            JointShortNode {
-                                st: tr,
-                                scan: node.left,
-                                left: usize::from(new_left),
-                                right: print,
-                                prefix: JointShortPrefix {
-                                    left: new_left_tail,
-                                    right: new_right_tail,
-                                },
-                            },
-                            &mut possible,
-                            &mut seen,
-                            &mut q,
-                        );
-                    },
-                );
-            }
+            });
         }
 
         possible
@@ -11643,7 +11604,7 @@ impl<const S: usize, const C: usize> Prog<S, C> {
                     return;
                 }
 
-                let index = JointSidePrefixPossible::<S, C>::index(
+                let index = bkw_window_index::<C>(
                     node.st, node.scan, node.left, node.right,
                 );
 
@@ -11766,7 +11727,7 @@ impl<const S: usize, const C: usize> Prog<S, C> {
         );
 
         while let Some(node) = q.pop_front() {
-            let index = JointSidePrefixPossible::<S, C>::index(
+            let index = bkw_window_index::<C>(
                 node.st, node.scan, node.left, node.right,
             );
             if !possible.windows[index].contains(&node.prefix) {
@@ -11790,50 +11751,32 @@ impl<const S: usize, const C: usize> Prog<S, C> {
                 0b1111
             };
 
+            let step =
+                WindowMove::new(shift, node.left, node.right, print);
+            let allowed = step.allowed(windows, tr);
+            let mut emit = |color, prefix| {
+                let [left, right] = step.neighbors(color);
+                push(
+                    JointSidePrefixNode {
+                        st: tr,
+                        scan: step.scan,
+                        left,
+                        right,
+                        prefix,
+                    },
+                    &mut possible,
+                    &mut q,
+                );
+            };
             match node.prefix {
                 JointSidePrefix::Unknown { .. } => {
-                    if shift {
-                        let mut rights =
-                            windows.right[tr][node.right][print];
-                        while rights != 0 {
-                            let new_right =
-                                rights.trailing_zeros() as usize;
-                            rights &= rights - 1;
-                            push(
-                                JointSidePrefixNode {
-                                    st: tr,
-                                    scan: node.right,
-                                    left: print,
-                                    right: new_right,
-                                    prefix: JointSidePrefix::Unknown {
-                                        parity_mask: next_parity,
-                                    },
-                                },
-                                &mut possible,
-                                &mut q,
-                            );
-                        }
-                    } else {
-                        let mut lefts =
-                            windows.left[tr][node.left][print];
-                        while lefts != 0 {
-                            let new_left =
-                                lefts.trailing_zeros() as usize;
-                            lefts &= lefts - 1;
-                            push(
-                                JointSidePrefixNode {
-                                    st: tr,
-                                    scan: node.left,
-                                    left: new_left,
-                                    right: print,
-                                    prefix: JointSidePrefix::Unknown {
-                                        parity_mask: next_parity,
-                                    },
-                                },
-                                &mut possible,
-                                &mut q,
-                            );
-                        }
+                    for color in set_bits(allowed) {
+                        emit(
+                            color,
+                            JointSidePrefix::Unknown {
+                                parity_mask: next_parity,
+                            },
+                        );
                     }
                 },
                 JointSidePrefix::Specific {
@@ -11842,134 +11785,49 @@ impl<const S: usize, const C: usize> Prog<S, C> {
                     far_colors,
                     ..
                 } => {
-                    if shift {
-                        // Prepending has a tiny fixed fanout (at most ten for a
-                        // DirtyUnknown tail). Keep both shape and its updated
-                        // far-color metadata on the stack instead of allocating.
-                        let mut left_next = [SidePrefix::blank();
+                    let [pushed, pulled] = step.orient(left, right);
+                    let [push_far, pull_far] =
+                        step.orient(far_colors[0], far_colors[1]);
+                    // Preserve pull-major order and keep the bounded fanout on the stack.
+                    let mut alternatives =
+                        [(SidePrefix::blank(), 0_u64);
                             SIDE_PREFIX_MAX_PREPEND_ALTS];
-                        let mut left_far_next =
-                            [0_u64; SIDE_PREFIX_MAX_PREPEND_ALTS];
-                        let mut left_len = 0_usize;
-                        left.for_each_prepend(
-                            node.left as Color,
-                            |prefix| {
-                                debug_assert!(
-                                    left_len
-                                        < SIDE_PREFIX_MAX_PREPEND_ALTS
-                                );
-                                left_next[left_len] = prefix;
-                                left_far_next[left_len] = left
-                                    .far_colors_after_prepend(
-                                        node.left as Color,
-                                        prefix,
-                                        far_colors[LEFT_SIDE],
-                                    );
-                                left_len += 1;
-                            },
+                    let mut len = 0;
+                    let buried = step.buried as Color;
+                    pushed.for_each_prepend(buried, |prefix| {
+                        alternatives[len] = (
+                            prefix,
+                            pushed.far_colors_after_prepend(
+                                buried, prefix, push_far,
+                            ),
                         );
-                        right.for_each_pull::<C>(|new_right, right_next| {
-                            if !right.unknown_pull_color_possible(
-                                far_colors[RIGHT_SIDE],
-                                new_right,
-                            ) {
-                                return;
-                            }
-                            if windows.right[tr][node.right][print]
-                                & (1_u64 << usize::from(new_right))
-                                == 0
-                            {
-                                return;
-                            }
-                            let right_far = right.far_colors_after_pull(
-                                right_next,
-                                far_colors[RIGHT_SIDE],
+                        len += 1;
+                    });
+                    pulled.for_each_pull::<C>(|color, tail| {
+                        if !pulled.unknown_pull_color_possible(
+                            pull_far, color,
+                        ) || allowed & (1_u64 << usize::from(color))
+                            == 0
+                        {
+                            return;
+                        }
+                        let residual = pulled
+                            .far_colors_after_pull(tail, pull_far);
+                        for &(prefix, far) in &alternatives[..len] {
+                            let [left, right] =
+                                step.orient(prefix, tail);
+                            emit(
+                                usize::from(color),
+                                JointSidePrefix::Specific {
+                                    left,
+                                    right,
+                                    parity_mask: next_parity,
+                                    far_colors: step
+                                        .orient(far, residual),
+                                },
                             );
-                            for (&left_next, &left_far) in left_next[..left_len]
-                                .iter()
-                                .zip(&left_far_next[..left_len])
-                            {
-                                push(
-                                    JointSidePrefixNode {
-                                        st: tr,
-                                        scan: node.right,
-                                        left: print,
-                                        right: usize::from(new_right),
-                                        prefix: JointSidePrefix::Specific {
-                                            left: left_next,
-                                            right: right_next,
-                                            parity_mask: next_parity,
-                                            far_colors: [left_far, right_far],
-                                        },
-                                    },
-                                    &mut possible,
-                                    &mut q,
-                                );
-                            }
-                        });
-                    } else {
-                        let mut right_next = [SidePrefix::blank();
-                            SIDE_PREFIX_MAX_PREPEND_ALTS];
-                        let mut right_far_next =
-                            [0_u64; SIDE_PREFIX_MAX_PREPEND_ALTS];
-                        let mut right_len = 0_usize;
-                        right.for_each_prepend(
-                            node.right as Color,
-                            |prefix| {
-                                debug_assert!(
-                                    right_len
-                                        < SIDE_PREFIX_MAX_PREPEND_ALTS
-                                );
-                                right_next[right_len] = prefix;
-                                right_far_next[right_len] = right
-                                    .far_colors_after_prepend(
-                                        node.right as Color,
-                                        prefix,
-                                        far_colors[RIGHT_SIDE],
-                                    );
-                                right_len += 1;
-                            },
-                        );
-                        left.for_each_pull::<C>(|new_left, left_next| {
-                            if !left.unknown_pull_color_possible(
-                                far_colors[LEFT_SIDE],
-                                new_left,
-                            ) {
-                                return;
-                            }
-                            if windows.left[tr][node.left][print]
-                                & (1_u64 << usize::from(new_left))
-                                == 0
-                            {
-                                return;
-                            }
-                            let left_far = left.far_colors_after_pull(
-                                left_next,
-                                far_colors[LEFT_SIDE],
-                            );
-                            for (&right_next, &right_far) in right_next[..right_len]
-                                .iter()
-                                .zip(&right_far_next[..right_len])
-                            {
-                                push(
-                                    JointSidePrefixNode {
-                                        st: tr,
-                                        scan: node.left,
-                                        left: usize::from(new_left),
-                                        right: print,
-                                        prefix: JointSidePrefix::Specific {
-                                            left: left_next,
-                                            right: right_next,
-                                            parity_mask: next_parity,
-                                            far_colors: [left_far, right_far],
-                                        },
-                                    },
-                                    &mut possible,
-                                    &mut q,
-                                );
-                            }
-                        });
-                    }
+                        }
+                    });
                 },
             }
         }
@@ -11998,7 +11856,7 @@ impl<const S: usize, const C: usize> Prog<S, C> {
                     return;
                 }
 
-                let index = JointSideWordPrefixPossible::<S, C>::index(
+                let index = bkw_window_index::<C>(
                     node.st, node.scan, node.left, node.right,
                 );
                 let alts = &mut possible.windows[index];
@@ -12041,7 +11899,7 @@ impl<const S: usize, const C: usize> Prog<S, C> {
         );
 
         while let Some(node) = q.pop_front() {
-            let index = JointSideWordPrefixPossible::<S, C>::index(
+            let index = bkw_window_index::<C>(
                 node.st, node.scan, node.left, node.right,
             );
             if !possible.windows[index].contains(&node.prefix) {
@@ -12053,102 +11911,46 @@ impl<const S: usize, const C: usize> Prog<S, C> {
                 continue;
             };
 
+            let step =
+                WindowMove::new(shift, node.left, node.right, print);
+            let allowed = step.allowed(windows, tr);
+            let mut emit = |color, prefix| {
+                let [left, right] = step.neighbors(color);
+                push(
+                    JointSideWordPrefixNode {
+                        st: tr,
+                        scan: step.scan,
+                        left,
+                        right,
+                        prefix,
+                    },
+                    &mut possible,
+                    &mut q,
+                );
+            };
             match node.prefix {
                 JointSideWordPrefix::Unknown => {
-                    if shift {
-                        let mut rights =
-                            windows.right[tr][node.right][print];
-                        while rights != 0 {
-                            let new_right =
-                                rights.trailing_zeros() as usize;
-                            rights &= rights - 1;
-                            push(
-                                JointSideWordPrefixNode {
-                                    st: tr,
-                                    scan: node.right,
-                                    left: print,
-                                    right: new_right,
-                                    prefix:
-                                        JointSideWordPrefix::Unknown,
-                                },
-                                &mut possible,
-                                &mut q,
-                            );
-                        }
-                    } else {
-                        let mut lefts =
-                            windows.left[tr][node.left][print];
-                        while lefts != 0 {
-                            let new_left =
-                                lefts.trailing_zeros() as usize;
-                            lefts &= lefts - 1;
-                            push(
-                                JointSideWordPrefixNode {
-                                    st: tr,
-                                    scan: node.left,
-                                    left: new_left,
-                                    right: print,
-                                    prefix:
-                                        JointSideWordPrefix::Unknown,
-                                },
-                                &mut possible,
-                                &mut q,
-                            );
-                        }
+                    for color in set_bits(allowed) {
+                        emit(color, JointSideWordPrefix::Unknown);
                     }
                 },
                 JointSideWordPrefix::Specific { left, right } => {
-                    if shift {
-                        let left_next =
-                            left.prepend(node.left as Color);
-                        right.for_each_pull::<C>(|new_right, right_next| {
-                            if windows.right[tr][node.right][print]
-                                & (1_u64 << usize::from(new_right))
-                                == 0
-                            {
-                                return;
-                            }
-                            push(
-                                JointSideWordPrefixNode {
-                                    st: tr,
-                                    scan: node.right,
-                                    left: print,
-                                    right: usize::from(new_right),
-                                    prefix: JointSideWordPrefix::Specific {
-                                        left: left_next,
-                                        right: right_next,
-                                    },
+                    let [pushed, pulled] = step.orient(left, right);
+                    let pushed = pushed.prepend(step.buried as Color);
+                    pulled.for_each_pull::<C>(|color, tail| {
+                        if allowed & (1_u64 << usize::from(color)) != 0
+                        {
+                            let [left, right] =
+                                step.orient(pushed, tail);
+                            emit(
+                                usize::from(color),
+                                JointSideWordPrefix::Specific {
+                                    left,
+                                    right,
                                 },
-                                &mut possible,
-                                &mut q,
                             );
-                        });
-                    } else {
-                        let right_next =
-                            right.prepend(node.right as Color);
-                        left.for_each_pull::<C>(|new_left, left_next| {
-                            if windows.left[tr][node.left][print]
-                                & (1_u64 << usize::from(new_left))
-                                == 0
-                            {
-                                return;
-                            }
-                            push(
-                                JointSideWordPrefixNode {
-                                    st: tr,
-                                    scan: node.left,
-                                    left: usize::from(new_left),
-                                    right: print,
-                                    prefix: JointSideWordPrefix::Specific {
-                                        left: left_next,
-                                        right: right_next,
-                                    },
-                                },
-                                &mut possible,
-                                &mut q,
-                            );
-                        });
-                    }
+                        }
+                    });
                 },
             }
         }
@@ -12976,11 +12778,7 @@ impl Tape {
             let a = a_colors.trailing_zeros() as usize;
             a_colors &= a_colors - 1;
 
-            let mut b_colors = a_colors;
-            while b_colors != 0 {
-                let b = b_colors.trailing_zeros() as usize;
-                b_colors &= b_colors - 1;
-
+            for b in set_bits(a_colors) {
                 let required = pair_allowed_mask(
                     presence_allowed[a],
                     presence_allowed[b],
@@ -13373,10 +13171,7 @@ impl Tape {
                 return false;
             }
 
-            let mut nears = req.pair_nears;
-            while nears != 0 {
-                let near = nears.trailing_zeros() as usize;
-                nears &= nears - 1;
+            for near in set_bits(req.pair_nears) {
                 if req.pairs[near] & !pair_masks[near] != 0 {
                     return false;
                 }
@@ -13429,6 +13224,55 @@ impl Tape {
             matches_window,
         )
     }
+}
+
+impl<'tape, const C: usize> TapeFacts<'tape, C> {
+    fn new(state: State, tape: &'tape Tape) -> Self {
+        Self {
+            tape,
+            slot: (usize::from(state), usize::from(tape.scan)),
+            neighbors: [
+                tape.left_neighbor_color(),
+                tape.right_neighbor_color(),
+            ]
+            .map(|color| color.map(usize::from)),
+            triples: OnceCell::new(),
+            runs: OnceCell::new(),
+            words: OnceCell::new(),
+        }
+    }
+
+    const fn spans(&self) -> [&Span; 2] {
+        [&self.tape.lspan, &self.tape.rspan]
+    }
+
+    fn triples(&self) -> &[TripleRequirements<C>; 2] {
+        self.triples.get_or_init(|| {
+            self.spans().map(TripleRequirements::compile)
+        })
+    }
+
+    fn runs(&self) -> &[RequirementSet; 2] {
+        self.runs
+            .get_or_init(|| self.spans().map(side_run_requirements))
+    }
+
+    fn words(&self) -> [SideWordPrefix; 2] {
+        *self
+            .words
+            .get_or_init(|| self.spans().map(side_word_requirement))
+    }
+
+    fn any_window(
+        &self,
+        check: impl FnMut(usize, usize) -> bool,
+    ) -> bool {
+        any_matching_window::<C>(
+            self.neighbors[0],
+            self.neighbors[1],
+            check,
+        )
+    }
 
     /// Check ordered triples forced by the explicit portions of both tape
     /// sides against one compatible exact-window triple summary.
@@ -13438,23 +13282,9 @@ impl Tape {
     /// cross-block suffix pair, because its concrete length may be one or more.
     /// This keeps the filter an under-approximation of the backward
     /// requirements and therefore sound for pruning.
-    fn obeys_state_triples<const S: usize, const C: usize>(
+    fn obeys_state_triples<const S: usize>(
         &self,
-        state: State,
         possible: &SideTriplePossible<S, C>,
-    ) -> bool {
-        self.obeys_state_triples_cached(
-            state,
-            possible,
-            &mut TripleMatchRequirements::default(),
-        )
-    }
-
-    fn obeys_state_triples_cached<const S: usize, const C: usize>(
-        &self,
-        state: State,
-        possible: &SideTriplePossible<S, C>,
-        requirements: &mut TripleMatchRequirements<C>,
     ) -> bool {
         if !possible.enabled {
             return true;
@@ -13488,11 +13318,8 @@ impl Tape {
             true
         }
 
-        let st = state as usize;
-        let sc = self.scan as usize;
-        let [left_req, right_req] = requirements.sides(self);
-        let known_left = self.left_neighbor_color().map(usize::from);
-        let known_right = self.right_neighbor_color().map(usize::from);
+        let (st, sc) = self.slot;
+        let [left_req, right_req] = self.triples();
 
         let matches_window = |left: usize, right: usize| {
             side_ok(left_req, possible, st, sc, left, right, LEFT_SIDE)
@@ -13502,11 +13329,7 @@ impl Tape {
                 )
         };
 
-        any_matching_window::<C>(
-            known_left,
-            known_right,
-            matches_window,
-        )
+        self.any_window(matches_window)
     }
 
     /// Check cross-side correlation between triples forced by the two explicit
@@ -13514,52 +13337,26 @@ impl Tape {
     /// every required right triple in at least one forward execution of the
     /// same exact local window. If either side forces no triple, this reduced
     /// product contributes no extra pruning.
-    fn obeys_joint_state_triples<const S: usize, const C: usize>(
+    fn obeys_joint_state_triples<const S: usize>(
         &self,
-        state: State,
         possible: &JointSideTriplePossible<S, C>,
-    ) -> bool {
-        self.obeys_joint_state_triples_cached(
-            state,
-            possible,
-            &mut TripleMatchRequirements::default(),
-        )
-    }
-
-    fn obeys_joint_state_triples_cached<
-        const S: usize,
-        const C: usize,
-    >(
-        &self,
-        state: State,
-        possible: &JointSideTriplePossible<S, C>,
-        requirements: &mut TripleMatchRequirements<C>,
     ) -> bool {
         if !possible.enabled {
             return true;
         }
 
-        let [left, right] = requirements.sides(self);
+        let [left, right] = self.triples();
         let left_req = left.packed;
         let right_req = right.packed;
         if left_req == 0 || right_req == 0 {
             return true;
         }
 
-        let st = state as usize;
-        let sc = self.scan as usize;
-        let known_left = self.left_neighbor_color().map(usize::from);
-        let known_right = self.right_neighbor_color().map(usize::from);
+        let (st, sc) = self.slot;
 
         let matches_window = |left: usize, right: usize| {
-            let mut left_bits = left_req;
-            while left_bits != 0 {
-                let left_id = left_bits.trailing_zeros() as usize;
-                left_bits &= left_bits - 1;
-                let mut right_bits = right_req;
-                while right_bits != 0 {
-                    let right_id = right_bits.trailing_zeros() as usize;
-                    right_bits &= right_bits - 1;
+            for left_id in set_bits(left_req) {
+                for right_id in set_bits(right_req) {
                     if !possible.contains_ids(
                         st, sc, left, right, left_id, right_id,
                     ) {
@@ -13570,36 +13367,14 @@ impl Tape {
             true
         };
 
-        any_matching_window::<C>(
-            known_left,
-            known_right,
-            matches_window,
-        )
+        self.any_window(matches_window)
     }
 
     /// Match the ordered two-run-plus-spill forward prefixes on both sides
     /// against one compatible exact local window.
-    fn obeys_side_prefix_possible<const S: usize, const C: usize>(
+    fn obeys_side_prefix_possible<const S: usize>(
         &self,
-        state: State,
         possible: &SidePrefixPossible<S, C>,
-    ) -> bool {
-        let mut requirements = SideMatchRequirements::default();
-        self.obeys_side_prefix_possible_cached(
-            state,
-            possible,
-            &mut requirements,
-        )
-    }
-
-    fn obeys_side_prefix_possible_cached<
-        const S: usize,
-        const C: usize,
-    >(
-        &self,
-        state: State,
-        possible: &SidePrefixPossible<S, C>,
-        requirements: &mut SideMatchRequirements,
     ) -> bool {
         fn matches_side<const S: usize, const C: usize>(
             possible: &SidePrefixPossible<S, C>,
@@ -13658,10 +13433,7 @@ impl Tape {
                 .any(|prefix| prefix.prefix_compatible(req))
         }
 
-        let st = state as usize;
-        let sc = self.scan as usize;
-        let known_left = self.left_neighbor_color().map(usize::from);
-        let known_right = self.right_neighbor_color().map(usize::from);
+        let (st, sc) = self.slot;
 
         let candidate_unconstrained = |left: usize, right: usize| {
             possible.side_unconstrained(st, sc, left, right, LEFT_SIDE)
@@ -13679,19 +13451,15 @@ impl Tape {
         // window whose two forward side antichains are already universal. This
         // also handles unknown immediate neighbors and is common once the
         // two-run-plus-spill horizon has been crossed.
-        if any_matching_window::<C>(
-            known_left,
-            known_right,
-            candidate_unconstrained,
-        ) {
+        if self.any_window(candidate_unconstrained) {
             return true;
         }
 
         // Compile both run and word requirements at most once for this tape.
         // The same bundle is reused by the joint run/word checks in the hot
         // backward stepping path.
-        let [left_req, right_req] = requirements.runs(self);
-        let [left_word_req, right_word_req] = requirements.words(self);
+        let [left_req, right_req] = *self.runs();
+        let [left_word_req, right_word_req] = self.words();
 
         let matches_window = |left: usize, right: usize| {
             matches_side(
@@ -13717,53 +13485,24 @@ impl Tape {
             )
         };
 
-        any_matching_window::<C>(
-            known_left,
-            known_right,
-            matches_window,
-        )
+        self.any_window(matches_window)
     }
 
     /// Match both ordered word-prefix requirements against one joint forward
     /// witness. This rejects cross-side joins that pass the two independent
     /// `word_windows` projections separately.
-    fn obeys_joint_side_word_prefix_possible<
-        const S: usize,
-        const C: usize,
-    >(
+    fn obeys_joint_side_word_prefix_possible<const S: usize>(
         &self,
-        state: State,
         possible: &JointSideWordPrefixPossible<S, C>,
     ) -> bool {
-        let mut requirements = SideMatchRequirements::default();
-        self.obeys_joint_side_word_prefix_possible_cached(
-            state,
-            possible,
-            &mut requirements,
-        )
-    }
-
-    fn obeys_joint_side_word_prefix_possible_cached<
-        const S: usize,
-        const C: usize,
-    >(
-        &self,
-        state: State,
-        possible: &JointSideWordPrefixPossible<S, C>,
-        requirements: &mut SideMatchRequirements,
-    ) -> bool {
-        let st = state as usize;
-        let sc = self.scan as usize;
-        let known_left = self.left_neighbor_color().map(usize::from);
-        let known_right = self.right_neighbor_color().map(usize::from);
+        let (st, sc) = self.slot;
 
         let matches_window = |left: usize, right: usize| {
             possible.window(st, sc, left, right).iter().copied().any(
                 |prefix| match prefix {
                     JointSideWordPrefix::Unknown => true,
                     JointSideWordPrefix::Specific { left, right } => {
-                        let [left_req, right_req] =
-                            requirements.words(self);
+                        let [left_req, right_req] = self.words();
                         left.prefix_compatible(left_req)
                             && right.prefix_compatible(right_req)
                     },
@@ -13771,39 +13510,13 @@ impl Tape {
             )
         };
 
-        any_matching_window::<C>(
-            known_left,
-            known_right,
-            matches_window,
-        )
+        self.any_window(matches_window)
     }
 
     /// Match both run requirements against the same forward alternative.
-    fn obeys_joint_side_prefix_possible<
-        const S: usize,
-        const C: usize,
-    >(
+    fn obeys_joint_side_prefix_possible<const S: usize>(
         &self,
-        state: State,
         possible: &JointSidePrefixPossible<S, C>,
-    ) -> bool {
-        let mut requirements = SideMatchRequirements::default();
-        self.obeys_joint_side_prefix_possible_cached(
-            state,
-            possible,
-            &mut requirements,
-            None,
-        )
-    }
-
-    fn obeys_joint_side_prefix_possible_cached<
-        const S: usize,
-        const C: usize,
-    >(
-        &self,
-        state: State,
-        possible: &JointSidePrefixPossible<S, C>,
-        requirements: &mut SideMatchRequirements,
         mut required_parity: Option<u16>,
     ) -> bool {
         let matches =
@@ -13818,16 +13531,12 @@ impl Tape {
                     })
             };
 
-        let st = state as usize;
-        let sc = self.scan as usize;
-        let known_left = self.left_neighbor_color().map(usize::from);
-        let known_right = self.right_neighbor_color().map(usize::from);
+        let (st, sc) = self.slot;
 
         // Compute the backward whole-side parity only if a shape-compatible
         // forward alternative actually has a restrictive parity relation.
         // Many buckets have already widened to all four pairs, and shape-only
         // rejection should not pay for another full scan of the tape spans.
-        let mut run_requirements: Option<[RequirementSet; 2]> = None;
         let matches_window = |left: usize, right: usize| {
             possible.window(st, sc, left, right).iter().copied().any(
                 |prefix| {
@@ -13839,10 +13548,7 @@ impl Tape {
                             far_colors,
                             ..
                         } => {
-                            let reqs = run_requirements
-                                .get_or_insert_with(|| {
-                                    requirements.runs(self)
-                                });
+                            let reqs = self.runs();
                             matches(
                                 left,
                                 &reqs[LEFT_SIDE],
@@ -13865,26 +13571,21 @@ impl Tape {
 
                     let required =
                         required_parity.get_or_insert_with(|| {
-                            self.required_side_parities()
+                            self.tape.required_side_parities()
                         });
                     u16::from(parity_mask) & *required != 0
                 },
             )
         };
 
-        any_matching_window::<C>(
-            known_left,
-            known_right,
-            matches_window,
-        )
+        self.any_window(matches_window)
     }
 
     /// Match each side's known prefix beyond its immediate neighbor
     /// against one joint forward witness. Unknown positions in the backward
     /// tape are left unconstrained; exact/guaranteed positions must agree.
-    fn obeys_joint_short_possible<const S: usize, const C: usize>(
+    fn obeys_joint_short_possible<const S: usize>(
         &self,
-        state: State,
         possible: &JointShortPossible<S, C>,
     ) -> bool {
         fn side_matches(
@@ -13898,19 +13599,16 @@ impl Tape {
 
         // Cell zero is the immediate neighbor, already in the window key.
         let (left, nl) =
-            self.lspan.known_prefix::<{ JOINT_SHORT_DEPTH + 1 }>();
+            self.tape.lspan.known_prefix::<{ JOINT_SHORT_DEPTH + 1 }>();
         let (right, nr) =
-            self.rspan.known_prefix::<{ JOINT_SHORT_DEPTH + 1 }>();
+            self.tape.rspan.known_prefix::<{ JOINT_SHORT_DEPTH + 1 }>();
         let left_req = &left[1..nl.max(1)];
         let right_req = &right[1..nr.max(1)];
         if left_req.is_empty() && right_req.is_empty() {
             return true;
         }
 
-        let st = state as usize;
-        let sc = self.scan as usize;
-        let known_left = self.left_neighbor_color().map(usize::from);
-        let known_right = self.right_neighbor_color().map(usize::from);
+        let (st, sc) = self.slot;
 
         let matches_window = |left: usize, right: usize| {
             possible.window(st, sc, left, right).iter().copied().any(
@@ -13921,13 +13619,11 @@ impl Tape {
             )
         };
 
-        any_matching_window::<C>(
-            known_left,
-            known_right,
-            matches_window,
-        )
+        self.any_window(matches_window)
     }
-
+}
+#[expect(clippy::multiple_inherent_impl)]
+impl Tape {
     /// Enforce sides proved to contain blanks only.
     ///
     /// Merely changing an unknown end to `0+` is insufficient when an
@@ -14406,12 +14102,10 @@ impl<const S: usize, const C: usize> SideExcursions<S, C> {
         &self,
         back: usize,
         st: usize,
-        mut colors: u64,
+        colors: u64,
     ) -> u64 {
         let mut out = 0;
-        while colors != 0 {
-            let co = colors.trailing_zeros() as usize;
-            colors &= colors - 1;
+        for co in set_bits(colors) {
             out |= self.ret_states(back, st, co);
         }
         out
@@ -14432,12 +14126,10 @@ impl<const S: usize, const C: usize> SideExcursions<S, C> {
         &self,
         back: usize,
         st: usize,
-        mut scans: u64,
+        scans: u64,
     ) -> u64 {
         let mut states = 0;
-        while scans != 0 {
-            let scan = scans.trailing_zeros() as usize;
-            scans &= scans - 1;
+        for scan in set_bits(scans) {
             states |= self.blank_ret[Self::ret_index(back, st, scan)];
         }
         states
@@ -14507,7 +14199,7 @@ impl<const S: usize, const C: usize> SideExcursions<S, C> {
 
 /// Exact possible color mask of the child-side neighbor when the source's
 /// parent/back neighbor is known.
-fn window_child_mask<const S: usize, const C: usize>(
+const fn window_child_mask<const S: usize, const C: usize>(
     state: usize,
     scan: usize,
     push: Shift,
@@ -14606,11 +14298,7 @@ fn side_excursions<const S: usize, const C: usize>(
     for back in 0..C {
         for st in 0..S {
             for co in 0..C {
-                let mut front_colors = fronts[st][co][back];
-                while front_colors != 0 {
-                    let front = front_colors.trailing_zeros() as usize;
-                    front_colors &= front_colors - 1;
-
+                for front in set_bits(fronts[st][co][back]) {
                     let source =
                         SideExcursions::<S, C>::exact_node_index(
                             back, st, co, front,
@@ -14648,11 +14336,7 @@ fn side_excursions<const S: usize, const C: usize>(
                     });
                     registered_continuations.push(Vec::new());
 
-                    let mut child_fronts = child_fronts;
-                    while child_fronts != 0 {
-                        let child_front =
-                            child_fronts.trailing_zeros() as usize;
-                        child_fronts &= child_fronts - 1;
+                    for child_front in set_bits(child_fronts) {
                         let child =
                             SideExcursions::<S, C>::exact_node_index(
                                 print,
@@ -14676,11 +14360,10 @@ fn side_excursions<const S: usize, const C: usize>(
             let back = pushes[eq_i].back;
             let print = pushes[eq_i].print;
 
-            let mut colors =
-                outcome_pop_colors::<S, C>(added_colors, keep_front);
-            while colors != 0 {
-                let child_pop = colors.trailing_zeros() as usize;
-                colors &= colors - 1;
+            for child_pop in set_bits(outcome_pop_colors::<S, C>(
+                added_colors,
+                keep_front,
+            )) {
                 let continuation =
                     SideExcursions::<S, C>::exact_node_index(
                         back, return_st, print, child_pop,
@@ -14738,10 +14421,7 @@ fn side_excursions<const S: usize, const C: usize>(
             for co in 0..C {
                 let aggregate =
                     SideExcursions::<S, C>::ret_index(back, st, co);
-                let mut front_colors = fronts[st][co][back];
-                while front_colors != 0 {
-                    let front = front_colors.trailing_zeros() as usize;
-                    front_colors &= front_colors - 1;
+                for front in set_bits(fronts[st][co][back]) {
                     let node = SideExcursions::<S, C>::exact_node_index(
                         back, st, co, front,
                     );
@@ -14834,11 +14514,9 @@ fn halfblank_slots<const S: usize, const C: usize>(
             for near in 0..C {
                 let children =
                     window_child_mask(st, scan, shift, near, windows);
-                let mut returns =
-                    toward.blank_returns_from_mask(print, tr, children);
-                while returns != 0 {
-                    let state = returns.trailing_zeros() as usize;
-                    returns &= returns - 1;
+                for state in set_bits(
+                    toward.blank_returns_from_mask(print, tr, children),
+                ) {
                     push(state, print, near, &mut possible, &mut q);
                 }
             }
@@ -14858,17 +14536,11 @@ fn halfblank_slots<const S: usize, const C: usize>(
             // the excursion in that exact child color.  Its final pop color
             // is the new exact inward-neighbor color at the returned
             // halfblank checkpoint.
-            let mut return_states = away.ret_states(print, tr, near);
-            while return_states != 0 {
-                let return_st = return_states.trailing_zeros() as usize;
-                return_states &= return_states - 1;
-
-                let mut pop_colors =
-                    away.pop_colors(print, tr, near, return_st);
-                while pop_colors != 0 {
-                    let pop_color =
-                        pop_colors.trailing_zeros() as usize;
-                    pop_colors &= pop_colors - 1;
+            for return_st in set_bits(away.ret_states(print, tr, near))
+            {
+                for pop_color in set_bits(
+                    away.pop_colors(print, tr, near, return_st),
+                ) {
                     push(
                         return_st,
                         print,
@@ -14891,11 +14563,9 @@ fn halfblank_slots<const S: usize, const C: usize>(
             // the old head cell.  The old exact `near` becomes the new scan;
             // enumerate the next outward neighbor from the exact target
             // window with blank back/parent color 0.
-            let mut next_nears =
-                window_child_mask(tr, near, away_side, 0, windows);
-            while next_nears != 0 {
-                let next_near = next_nears.trailing_zeros() as usize;
-                next_nears &= next_nears - 1;
+            for next_near in set_bits(window_child_mask(
+                tr, near, away_side, 0, windows,
+            )) {
                 push(tr, near, next_near, &mut possible, &mut q);
             }
         }
@@ -14974,16 +14644,10 @@ fn frontier_slots<const S: usize, const C: usize>(
         // child's parent/back cell and contains exactly `print` after the
         // departure.  When the excursion returns, its final pop color is the
         // new exact inward-neighbor color at this frontier checkpoint.
-        let mut return_states = inward.ret_states(print, tr, near);
-        while return_states != 0 {
-            let return_st = return_states.trailing_zeros() as usize;
-            return_states &= return_states - 1;
-
-            let mut pop_colors =
-                inward.pop_colors(print, tr, near, return_st);
-            while pop_colors != 0 {
-                let pop_color = pop_colors.trailing_zeros() as usize;
-                pop_colors &= pop_colors - 1;
+        for return_st in set_bits(inward.ret_states(print, tr, near)) {
+            for pop_color in
+                set_bits(inward.pop_colors(print, tr, near, return_st))
+            {
                 push(
                     return_st,
                     print,
@@ -15044,17 +14708,11 @@ fn same_cell_crossing_windows_radius1_from_blank<
     // neighbor is fresh zero and the inward neighbor is retained exactly.
     for st in 0..S {
         for scan in 0..C {
-            let mut nears = left_frontier[st][scan];
-            while nears != 0 {
-                let near = nears.trailing_zeros() as usize;
-                nears &= nears - 1;
+            for near in set_bits(left_frontier[st][scan]) {
                 push(st, scan, 0, near, &mut possible, &mut q);
             }
 
-            let mut nears = right_frontier[st][scan];
-            while nears != 0 {
-                let near = nears.trailing_zeros() as usize;
-                nears &= nears - 1;
+            for near in set_bits(right_frontier[st][scan]) {
                 push(st, scan, near, 0, &mut possible, &mut q);
             }
         }
@@ -15069,61 +14727,24 @@ fn same_cell_crossing_windows_radius1_from_blank<
             continue;
         };
 
-        if shift {
-            // Depart right.  The current cell becomes the child's exact back
-            // color `print`; the old right neighbor is the child's scan.  Keep
-            // its farther-front color exact through the complete excursion.
-            let mut fronts = window_child_mask(
-                child_st, right, true, print, windows,
-            );
-            while fronts != 0 {
-                let front = fronts.trailing_zeros() as usize;
-                fronts &= fronts - 1;
-
-                for return_st in 0..S {
-                    let mut pop_colors = right_any.exact_pop_colors(
-                        print, child_st, right, front, return_st,
+        // A balanced excursion updates the departure side only.
+        let step = WindowMove::new(shift, left, right, print);
+        let excursions = if shift { right_any } else { left_any };
+        for front in set_bits(step.allowed(windows, child_st)) {
+            for return_st in 0..S {
+                let colors = excursions.exact_pop_colors(
+                    print, child_st, step.scan, front, return_st,
+                );
+                for color in set_bits(colors) {
+                    let [left, right] = step.orient(step.buried, color);
+                    push(
+                        return_st,
+                        print,
+                        left,
+                        right,
+                        &mut possible,
+                        &mut q,
                     );
-                    while pop_colors != 0 {
-                        let pop_color =
-                            pop_colors.trailing_zeros() as usize;
-                        pop_colors &= pop_colors - 1;
-                        push(
-                            return_st,
-                            print,
-                            left,
-                            pop_color,
-                            &mut possible,
-                            &mut q,
-                        );
-                    }
-                }
-            }
-        } else {
-            let mut fronts = window_child_mask(
-                child_st, left, false, print, windows,
-            );
-            while fronts != 0 {
-                let front = fronts.trailing_zeros() as usize;
-                fronts &= fronts - 1;
-
-                for return_st in 0..S {
-                    let mut pop_colors = left_any.exact_pop_colors(
-                        print, child_st, left, front, return_st,
-                    );
-                    while pop_colors != 0 {
-                        let pop_color =
-                            pop_colors.trailing_zeros() as usize;
-                        pop_colors &= pop_colors - 1;
-                        push(
-                            return_st,
-                            print,
-                            pop_color,
-                            right,
-                            &mut possible,
-                            &mut q,
-                        );
-                    }
                 }
             }
         }
@@ -15199,11 +14820,11 @@ fn frontier_pair_slots<const S: usize, const C: usize>(
         // Move inward and make a complete balanced excursion.  The strong
         // excursion relation updates both retained inward cells jointly.
         for return_st in 0..S {
-            let mut outcomes = inward
-                .exact_pop_front_pairs(print, tr, near, far, return_st);
-            while outcomes != 0 {
-                let outcome = outcomes.trailing_zeros() as usize;
-                outcomes &= outcomes - 1;
+            for outcome in
+                set_bits(inward.exact_pop_front_pairs(
+                    print, tr, near, far, return_st,
+                ))
+            {
                 let pop_color = outcome / C;
                 let final_front = outcome % C;
                 push(
@@ -15254,11 +14875,6 @@ fn same_cell_crossing_windows_radius2_from_blank<
     let mut q = VecDeque::<usize>::new();
     let trans = &instrs.instrs;
 
-    let window_index =
-        |st: usize, scan: usize, left: usize, right: usize| {
-            bkw_window_index::<C>(st, scan, left, right)
-        };
-
     let push = |st: usize,
                 scan: usize,
                 l2: usize,
@@ -15274,7 +14890,7 @@ fn same_cell_crossing_windows_radius2_from_blank<
 
         let pair = l2 * C + r2;
         let bit = 1_u64 << pair;
-        let index = window_index(st, scan, left, right);
+        let index = bkw_window_index::<C>(st, scan, left, right);
         if possible2[index] & bit != 0 {
             return;
         }
@@ -15290,10 +14906,7 @@ fn same_cell_crossing_windows_radius2_from_blank<
     // Left frontier: `0 0 [scan] r1 r2`.
     for st in 0..S {
         for scan in 0..C {
-            let mut pairs = left_frontier[st][scan];
-            while pairs != 0 {
-                let pair = pairs.trailing_zeros() as usize;
-                pairs &= pairs - 1;
+            for pair in set_bits(left_frontier[st][scan]) {
                 let r1 = pair / C;
                 let r2 = pair % C;
                 push(
@@ -15310,10 +14923,7 @@ fn same_cell_crossing_windows_radius2_from_blank<
             }
 
             // Right frontier: `l2 l1 [scan] 0 0`.
-            let mut pairs = right_frontier[st][scan];
-            while pairs != 0 {
-                let pair = pairs.trailing_zeros() as usize;
-                pairs &= pairs - 1;
+            for pair in set_bits(right_frontier[st][scan]) {
                 let l1 = pair / C;
                 let l2 = pair % C;
                 push(
@@ -15338,7 +14948,7 @@ fn same_cell_crossing_windows_radius2_from_blank<
         // Clear the pending bucket before propagating it.  If this propagation
         // discovers another pair for the same window, `push` simply queues the
         // window once more with only that new delta.
-        let mut checkpoint_pairs = core::mem::take(&mut pending[index]);
+        let checkpoint_pairs = core::mem::take(&mut pending[index]);
 
         let right = index % C;
         let rest = index / C;
@@ -15351,59 +14961,30 @@ fn same_cell_crossing_windows_radius2_from_blank<
             continue;
         };
 
-        while checkpoint_pairs != 0 {
-            let checkpoint = checkpoint_pairs.trailing_zeros() as usize;
-            checkpoint_pairs &= checkpoint_pairs - 1;
-            let l2 = checkpoint / C;
-            let r2 = checkpoint % C;
-
-            if shift {
-                for return_st in 0..S {
-                    let mut outcomes = right_any.exact_pop_front_pairs(
-                        print, child_st, right, r2, return_st,
+        let step = WindowMove::new(shift, left, right, print);
+        let excursions = if shift { right_any } else { left_any };
+        for checkpoint in set_bits(checkpoint_pairs) {
+            let [fixed, front] =
+                step.orient(checkpoint / C, checkpoint % C);
+            for return_st in 0..S {
+                let outcomes = excursions.exact_pop_front_pairs(
+                    print, child_st, step.scan, front, return_st,
+                );
+                for outcome in set_bits(outcomes) {
+                    let [left, right] =
+                        step.orient(step.buried, outcome / C);
+                    let [l2, r2] = step.orient(fixed, outcome % C);
+                    push(
+                        return_st,
+                        print,
+                        l2,
+                        left,
+                        right,
+                        r2,
+                        &mut possible2,
+                        &mut pending,
+                        &mut q,
                     );
-                    while outcomes != 0 {
-                        let outcome =
-                            outcomes.trailing_zeros() as usize;
-                        outcomes &= outcomes - 1;
-                        let pop_color = outcome / C;
-                        let final_front = outcome % C;
-                        push(
-                            return_st,
-                            print,
-                            l2,
-                            left,
-                            pop_color,
-                            final_front,
-                            &mut possible2,
-                            &mut pending,
-                            &mut q,
-                        );
-                    }
-                }
-            } else {
-                for return_st in 0..S {
-                    let mut outcomes = left_any.exact_pop_front_pairs(
-                        print, child_st, left, l2, return_st,
-                    );
-                    while outcomes != 0 {
-                        let outcome =
-                            outcomes.trailing_zeros() as usize;
-                        outcomes &= outcomes - 1;
-                        let pop_color = outcome / C;
-                        let final_front = outcome % C;
-                        push(
-                            return_st,
-                            print,
-                            final_front,
-                            pop_color,
-                            right,
-                            r2,
-                            &mut possible2,
-                            &mut pending,
-                            &mut q,
-                        );
-                    }
                 }
             }
         }
@@ -15578,66 +15159,26 @@ fn color_tail_count_from_blank<const S: usize, const C: usize>(
             continue;
         };
 
-        let left_count = status % 3;
-        let right_count = status / 3;
-
-        if shift {
-            let new_left = add_neighbor(left_count, left == color);
-
-            let mut new_rights = windows.right[tr][right][print];
-            while new_rights != 0 {
-                let new_right = new_rights.trailing_zeros() as usize;
-                new_rights &= new_rights - 1;
-
-                let residual =
-                    residual_mask(right_count, new_right == color);
-                let mut residuals = residual;
-                while residuals != 0 {
-                    let new_right_count =
-                        residuals.trailing_zeros() as u8;
-                    residuals &= residuals - 1;
-
-                    let new_status = new_left + 3 * new_right_count;
-                    push(
-                        tr,
-                        print,
-                        right,
-                        new_right,
-                        color,
-                        new_status,
-                        &mut possible,
-                        &mut q,
-                    );
-                }
-            }
-        } else {
-            let new_right = add_neighbor(right_count, right == color);
-
-            let mut new_lefts = windows.left[tr][left][print];
-            while new_lefts != 0 {
-                let new_left = new_lefts.trailing_zeros() as usize;
-                new_lefts &= new_lefts - 1;
-
-                let residual =
-                    residual_mask(left_count, new_left == color);
-                let mut residuals = residual;
-                while residuals != 0 {
-                    let new_left_count =
-                        residuals.trailing_zeros() as u8;
-                    residuals &= residuals - 1;
-
-                    let new_status = new_left_count + 3 * new_right;
-                    push(
-                        tr,
-                        new_left,
-                        left,
-                        print,
-                        color,
-                        new_status,
-                        &mut possible,
-                        &mut q,
-                    );
-                }
+        let step = WindowMove::new(shift, left, right, print);
+        let [pushed, pulled] = step.orient(status % 3, status / 3);
+        let pushed = add_neighbor(pushed, step.buried == color);
+        for exposed in set_bits(step.allowed(windows, tr)) {
+            let [left, right] = step.neighbors(exposed);
+            for count in set_bits(u64::from(residual_mask(
+                pulled,
+                exposed == color,
+            ))) {
+                let [l, r] = step.orient(pushed, count as u8);
+                push(
+                    tr,
+                    left,
+                    step.scan,
+                    right,
+                    color,
+                    l + 3 * r,
+                    &mut possible,
+                    &mut q,
+                );
             }
         }
     }
@@ -15651,7 +15192,6 @@ fn color_tail_count_from_blank<const S: usize, const C: usize>(
 /// pair, so consuming it makes at most one pair component uncertain. This
 /// keeps each transition to at most two residual-status branches in concrete
 /// runs, while the stored 16-bit mask retains all same-run correlations.
-#[expect(clippy::similar_names)]
 fn pair_tail_presence_from_blank<const S: usize, const C: usize>(
     instrs: &BkwInstrs<S, C>,
     windows: &WinPossible<S, C>,
@@ -15720,87 +15260,38 @@ fn pair_tail_presence_from_blank<const S: usize, const C: usize>(
             continue;
         };
 
-        let a_left = status & 1 != 0;
-        let a_right = status & 2 != 0;
-        let b_left = status & 4 != 0;
-        let b_right = status & 8 != 0;
-
-        if shift {
-            let new_a_left = a_left || left == a;
-            let new_b_left = b_left || left == b;
-
-            let mut new_rights = windows.right[tr][right][print];
-            while new_rights != 0 {
-                let new_right = new_rights.trailing_zeros() as usize;
-                new_rights &= new_rights - 1;
-
-                let a_residual = residual_mask(a_right, new_right, a);
-                let b_residual = residual_mask(b_right, new_right, b);
-
-                for new_a_right in 0..2_u8 {
-                    if a_residual & (1_u8 << new_a_right) == 0 {
-                        continue;
-                    }
-                    for new_b_right in 0..2_u8 {
-                        if b_residual & (1_u8 << new_b_right) == 0 {
-                            continue;
-                        }
-
-                        let new_status = u8::from(new_a_left)
-                            | (new_a_right << 1)
-                            | (u8::from(new_b_left) << 2)
-                            | (new_b_right << 3);
-                        push(
-                            tr,
-                            print,
-                            right,
-                            new_right,
-                            a,
-                            b,
-                            new_status,
-                            &mut possible,
-                            &mut q,
-                        );
-                    }
+        let step = WindowMove::new(shift, left, right, print);
+        let [push_a, pull_a] =
+            step.orient(status & 1 != 0, status & 2 != 0);
+        let [push_b, pull_b] =
+            step.orient(status & 4 != 0, status & 8 != 0);
+        let pushed = u8::from(push_a || step.buried == a)
+            | (u8::from(push_b || step.buried == b) << 2);
+        for exposed in set_bits(step.allowed(windows, tr)) {
+            let [left, right] = step.neighbors(exposed);
+            let a_mask = residual_mask(pull_a, exposed, a);
+            let b_mask = residual_mask(pull_b, exposed, b);
+            for a_bit in 0..2_u8 {
+                if a_mask & (1 << a_bit) == 0 {
+                    continue;
                 }
-            }
-        } else {
-            let new_a_right = a_right || right == a;
-            let new_b_right = b_right || right == b;
-
-            let mut new_lefts = windows.left[tr][left][print];
-            while new_lefts != 0 {
-                let new_left = new_lefts.trailing_zeros() as usize;
-                new_lefts &= new_lefts - 1;
-
-                let a_residual = residual_mask(a_left, new_left, a);
-                let b_residual = residual_mask(b_left, new_left, b);
-
-                for new_a_left in 0..2_u8 {
-                    if a_residual & (1_u8 << new_a_left) == 0 {
+                for b_bit in 0..2_u8 {
+                    if b_mask & (1 << b_bit) == 0 {
                         continue;
                     }
-                    for new_b_left in 0..2_u8 {
-                        if b_residual & (1_u8 << new_b_left) == 0 {
-                            continue;
-                        }
-
-                        let new_status = new_a_left
-                            | (u8::from(new_a_right) << 1)
-                            | (new_b_left << 2)
-                            | (u8::from(new_b_right) << 3);
-                        push(
-                            tr,
-                            new_left,
-                            left,
-                            print,
-                            a,
-                            b,
-                            new_status,
-                            &mut possible,
-                            &mut q,
-                        );
-                    }
+                    let [l, r] =
+                        step.orient(pushed, a_bit | (b_bit << 2));
+                    push(
+                        tr,
+                        left,
+                        step.scan,
+                        right,
+                        a,
+                        b,
+                        l | (r << 1),
+                        &mut possible,
+                        &mut q,
+                    );
                 }
             }
         }
@@ -15854,9 +15345,7 @@ fn joint_blank_status_from_blank<const S: usize, const C: usize>(
             }
 
             let bit = 1_u8 << flags;
-            let index = JointBlankPossible::<S, C>::index(
-                st, scan, left, right,
-            );
+            let index = bkw_window_index::<C>(st, scan, left, right);
             if possible.windows[index] & bit != 0 {
                 return;
             }
@@ -15873,169 +15362,33 @@ fn joint_blank_status_from_blank<const S: usize, const C: usize>(
             continue;
         };
 
-        let left_blank = flags & LEFT_BLANK_FLAG != 0;
-        let right_blank = flags & RIGHT_BLANK_FLAG != 0;
-
-        if shift {
-            // Move R:
-            //   (left, scan, right) -> (print, right, new_right)
-            // The old head joins the left side. The old right neighbor is
-            // consumed into the scan, so the new right-side status describes
-            // the residual beyond that consumed cell.
-            let new_left_blank = left_blank && print == 0;
-            let mut new_rights = windows.right[tr][right][print];
-
-            if right_blank {
-                debug_assert_eq!(right, 0);
-                new_rights &= 1; // residual of an all-blank side is blank
-                while new_rights != 0 {
-                    let new_right =
-                        new_rights.trailing_zeros() as usize;
-                    new_rights &= new_rights - 1;
-                    let new_flags =
-                        u8::from(new_left_blank) | RIGHT_BLANK_FLAG;
-                    push(
-                        tr,
-                        print,
-                        right,
-                        new_right,
-                        new_flags,
-                        &mut possible,
-                        &mut q,
-                    );
-                }
-                continue;
+        let step = WindowMove::new(shift, left, right, print);
+        let [push_flag, pull_flag] =
+            step.orient(LEFT_BLANK_FLAG, RIGHT_BLANK_FLAG);
+        let pushed = if print == 0 { flags & push_flag } else { 0 };
+        let allowed = step.allowed(windows, tr);
+        let mut emit = |color, status| {
+            let [left, right] = step.neighbors(color);
+            push(
+                tr,
+                left,
+                step.scan,
+                right,
+                status,
+                &mut possible,
+                &mut q,
+            );
+        };
+        // A dirty side can stay dirty after any pull. Only consuming its
+        // last nonblank can leave a blank residual, whose neighbor is zero.
+        let blank = flags & pull_flag != 0;
+        if !blank {
+            for color in set_bits(allowed) {
+                emit(color, pushed);
             }
-
-            if right == 0 {
-                // The side was dirty and its nearest cell was blank, so some
-                // nonblank remains farther out. The residual is definitely
-                // dirty regardless of the newly exposed neighbor color.
-                while new_rights != 0 {
-                    let new_right =
-                        new_rights.trailing_zeros() as usize;
-                    new_rights &= new_rights - 1;
-                    let new_flags = u8::from(new_left_blank);
-                    push(
-                        tr,
-                        print,
-                        right,
-                        new_right,
-                        new_flags,
-                        &mut possible,
-                        &mut q,
-                    );
-                }
-                continue;
-            }
-
-            // Consuming a nonblank from a dirty side may have consumed its
-            // last nonblank, or dirt may remain farther out. The blank branch
-            // requires the newly exposed neighbor to be zero; the dirty branch
-            // allows every target-window color.
-            let mut dirty_rights = new_rights;
-            while dirty_rights != 0 {
-                let new_right = dirty_rights.trailing_zeros() as usize;
-                dirty_rights &= dirty_rights - 1;
-                let new_flags = u8::from(new_left_blank);
-                push(
-                    tr,
-                    print,
-                    right,
-                    new_right,
-                    new_flags,
-                    &mut possible,
-                    &mut q,
-                );
-            }
-
-            if new_rights & 1 != 0 {
-                let new_flags =
-                    u8::from(new_left_blank) | RIGHT_BLANK_FLAG;
-                push(
-                    tr,
-                    print,
-                    right,
-                    0,
-                    new_flags,
-                    &mut possible,
-                    &mut q,
-                );
-            }
-        } else {
-            // Move L, symmetrically:
-            //   (left, scan, right) -> (new_left, left, print)
-            let new_right_blank = right_blank && print == 0;
-            let mut new_lefts = windows.left[tr][left][print];
-
-            if left_blank {
-                debug_assert_eq!(left, 0);
-                new_lefts &= 1;
-                while new_lefts != 0 {
-                    let new_left = new_lefts.trailing_zeros() as usize;
-                    new_lefts &= new_lefts - 1;
-                    let new_flags = LEFT_BLANK_FLAG
-                        | (u8::from(new_right_blank) << 1);
-                    push(
-                        tr,
-                        new_left,
-                        left,
-                        print,
-                        new_flags,
-                        &mut possible,
-                        &mut q,
-                    );
-                }
-                continue;
-            }
-
-            if left == 0 {
-                while new_lefts != 0 {
-                    let new_left = new_lefts.trailing_zeros() as usize;
-                    new_lefts &= new_lefts - 1;
-                    let new_flags = u8::from(new_right_blank) << 1;
-                    push(
-                        tr,
-                        new_left,
-                        left,
-                        print,
-                        new_flags,
-                        &mut possible,
-                        &mut q,
-                    );
-                }
-                continue;
-            }
-
-            let mut dirty_lefts = new_lefts;
-            while dirty_lefts != 0 {
-                let new_left = dirty_lefts.trailing_zeros() as usize;
-                dirty_lefts &= dirty_lefts - 1;
-                let new_flags = u8::from(new_right_blank) << 1;
-                push(
-                    tr,
-                    new_left,
-                    left,
-                    print,
-                    new_flags,
-                    &mut possible,
-                    &mut q,
-                );
-            }
-
-            if new_lefts & 1 != 0 {
-                let new_flags =
-                    LEFT_BLANK_FLAG | (u8::from(new_right_blank) << 1);
-                push(
-                    tr,
-                    0,
-                    left,
-                    print,
-                    new_flags,
-                    &mut possible,
-                    &mut q,
-                );
-            }
+        }
+        if (blank || step.scan != 0) && allowed & 1 != 0 {
+            emit(0, pushed | pull_flag);
         }
     }
 
