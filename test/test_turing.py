@@ -551,6 +551,13 @@ class Recur(TuringTest):
         if steps >= 1:
             self.deny_lin_rec(steps - 1, recur)
 
+    def test_9_instr(self):
+        for cat, progs in HOLDOUTS_9.items():
+            print(cat)
+            for prog in progs:
+                self.assertFalse(
+                    term_or_rec(prog, 10_000_000))
+
 ########################################
 
 class RunProver(TuringTest):
