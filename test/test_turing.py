@@ -1033,7 +1033,7 @@ class Prover(RunProver):
             print(cat)
             for prog in progs:
                 self.assertFalse(
-                    check_inf(prog, 10_000))
+                    check_inf(prog, 100_000))
 
     def test_mother(self):
         children = {
