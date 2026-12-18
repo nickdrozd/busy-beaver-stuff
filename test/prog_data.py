@@ -4053,7 +4053,7 @@ FALSE_NEGATIVE_COUNTS: dict[Decider, dict[Goal, int]] = {
     "far": {
         "halt": 20,
         "blank": 3,
-        "spinout": 8,
+        "spinout": 9,
     },
     "bkw": {
         "halt": 20,
@@ -4098,6 +4098,7 @@ FALSE_NEGATIVES: dict[Decider, dict[Goal, set[str]]] = {
             "1RB 2RA 3LB 2RA  0LB 2LA 3LA 0RA",
             "1RB 2RB 3LA 2RA  2LB 1LA 1LB 3RB",
             "1RB 3RB 1RA 0RA  2LB 2LA 1LA 3LB",
+            "1RB 0RB  1LC 1LD  0LC 1RA  0LD 0RA",
             "1RB 1LC  1LB 1RA  0LC 0LD  0RA 0RD",
             "1RB 1LC  1LC 1RA  0LC 0LD  0RA 0RD",
             "1RB 0RC  1LC 1RA  0RC 1RD  1LE 0RB  1LB 0LD",
