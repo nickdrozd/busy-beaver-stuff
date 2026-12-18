@@ -2107,8 +2107,8 @@ BACKWARD_STEPS: dict[Goal, dict[str, int]] = {
         "1RB 0RD  1LC 0LA  0RA 1LB  1RE 0LB  0LB 1RD": 0,
         "1RB 0RD  1LC 0LA  0RA 1LB  1RE 0LB  1LE 1RD": 0,
         "1RB 0LC  1LC 0RD  0RE 1LA  0LA 1RD  0RB 1LB": 0,
-        "1RB 0RB  1RC 1RA  1LC 0LD  0RA 0LE  1LD 1LE": 1320,
-        "1RB 1RD  1LB 0LC  0RD 0LE  1RA 0RA  1LC 1LE": 1320,
+        "1RB 0RB  1RC 1RA  1LC 0LD  0RA 0LE  1LD 1LE": 1297,
+        "1RB 1RD  1LB 0LC  0RD 0LE  1RA 0RA  1LC 1LE": 1297,
 
         "1RB 0LA 1LA 1LC  2LC 3RA 0RB ...  1RA 2LA ... ...": 0,
         "1RB ... 2LB ...  2RC 1LC 1LB ...  3LB 0RC 1RC 1LA": 10,
@@ -2116,10 +2116,10 @@ BACKWARD_STEPS: dict[Goal, dict[str, int]] = {
         "1RB 1LB ...  1LC 0LB 0RD  2RD 0LB ...  0RA 1RD ...": 0,
         "1RB 1LB ...  1LC 0LB 0RD  2RD 1RA ...  0RA 1RD ...": 0,
         "1RB 0RD ...  1LC 0LB 1RB  0RA 1LB ...  1RA 2RD ...": 0,
-        "1RB 2RA ...  1RC 0RA ...  1LD 0LC 1RC  0RB 1LC ...": 141,
+        "1RB 2RA ...  1RC 0RA ...  1LD 0LC 1RC  0RB 1LC ...": 133,
 
-        "1RB 0LD  1RC 1RF  0LA 0RC  0LE 1LD  0RF 1LE  1LA 0RB": 1145,
-        "1RB 0RE  0LC 0RB  1RD 1LA  1RE 1LF  0LF 0RD  1LC 0LA": 1236,
+        "1RB 0LD  1RC 1RF  0LA 0RC  0LE 1LD  0RF 1LE  1LA 0RB": 1132,
+        "1RB 0RE  0LC 0RB  1RD 1LA  1RE 1LF  0LF 0RD  1LC 0LA": 1227,
     },
 
     "twostep": {
@@ -2170,7 +2170,7 @@ BACKWARD_STEPS: dict[Goal, dict[str, int]] = {
         "1RB 1LD  1RC 1LA  1LD 0RE  0RA 0LD  0LB 1RE": 0,
         "1RB 0LA  0RC 1RD  0RD 0LE  1LA 1LE  1RC 1RD": 0,
         "1RB 0RC  1RC 0LE  1LD 1LE  0LD 0RA  0RC 0RB": 0,
-        "1RB 0LA  0RC 0RD  1LA 1LD  1RE 1RC  1LB 1RC": 66,
+        "1RB 0LA  0RC 0RD  1LA 1LD  1RE 1RC  1LB 1RC": 51,
     },
 
     "zloop": {
@@ -4057,8 +4057,8 @@ FALSE_NEGATIVE_COUNTS: dict[Decider, dict[Goal, int]] = {
     },
     "bkw": {
         "halt": 20,
-        "blank": 4,
-        "spinout": 9,
+        "blank": 0,
+        "spinout": 7,
         "twostep": 0,
         "zloop": 0,
     },
@@ -4127,20 +4127,13 @@ FALSE_NEGATIVES: dict[Decider, dict[Goal, set[str]]] = {
             "1RB 1RA  0RC 1RF  1RD ...  0LE 1LE  1RA 1LD  1LD 0LF",
             "1RB 1RA  0RC 1RF  1RD ...  0LE 1LE  1RA 1LD  1RD 0LF",
         },
-        "blank": {
-            "1RB 0LC  0LC 1RA  0RA 1LD  1LC 0RA",
-            "1RB 0LC  1LB 1RA  0RA 1LD  1LC 0RA",
-            "1RB 0RB  0LC 0LD  1RA 1LC  0RA 1LD",
-            "1RB 1LA  1RC 0RC  0LA 0LD  0RB 1LD",
-        },
+        "blank": set(),
         "spinout": {
             "1RB 2RA 3LA 0RB  2LB 3LA 1LB 2RB",
             "1RB 2RA 3LB 2RA  0LB 2LA 3LA 0RA",
             "1RB 2RB 3LA 2RA  2LB 1LA 1LB 3RB",
             "1RB 3LA 1LB 0RB  2LB 2RA 3LA 1RA",
             "1RB 3RB 1RA 0RA  2LB 2LA 1LA 3LB",
-            "1RB 1LC  1LB 1RA  0LC 0LD  0RA 0RD",
-            "1RB 1LC  1LC 1RA  0LC 0LD  0RA 0RD",
             "1RB 0RC  1LC 1RA  0RC 1RD  1LE 0RB  1LB 0LD",
             "1RB 0RC 1LB  2LC 2RD 1LC  1RC 0LC 1LB  ... 1RA ...",
         },

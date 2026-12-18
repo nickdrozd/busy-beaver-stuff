@@ -4099,12 +4099,173 @@ impl FiveCellWindows {
     }
 }
 
+// A frame names the set of possible stacks below one crossing. Preserve
+// the original joint frame IDs before projection merges their summaries.
+struct CrossingPaths {
+    slots: Dict<(usize, usize), Vec<[u16; 2]>>,
+    frames: [Vec<(u16, Vec<u16>)>; 2],
+}
+
+// Read a backward stack from far to near. Each subset contains all
+// forward frames that could start the stack constructed so far.
+struct FrameSets<'a> {
+    frames: &'a [(u16, Vec<u16>)],
+    sets: Vec<Vec<u64>>,
+    ids: Dict<Vec<u64>, u16>,
+    transitions: Dict<(u16, Color), u16>,
+}
+
+impl<'a> FrameSets<'a> {
+    fn new(frames: &'a [(u16, Vec<u16>)]) -> Self {
+        let mut any = vec![0_u64; frames.len().div_ceil(64)];
+        let mut blank = any.clone();
+        for (i, (half, _)) in frames.iter().enumerate() {
+            any[i / 64] |= 1_u64 << (i % 64);
+            if *half == 0 {
+                blank[i / 64] |= 1_u64 << (i % 64);
+            }
+        }
+        let mut ids = Dict::new();
+        ids.insert(any.clone(), 0);
+        ids.insert(blank.clone(), 1);
+        Self {
+            frames,
+            sets: vec![any, blank],
+            ids,
+            transitions: Dict::new(),
+        }
+    }
+
+    fn intern(&mut self, bits: Vec<u64>) -> Option<u16> {
+        if let Some(&id) = self.ids.get(&bits) {
+            return Some(id);
+        }
+        if self.sets.len() >= 0x1002 {
+            return None;
+        }
+        let id = u16::try_from(self.sets.len()).ok()?;
+        self.ids.insert(bits.clone(), id);
+        self.sets.push(bits);
+        Some(id)
+    }
+
+    // Match BKW's whole run language, from the far end toward the head.
+    // An indefinite run includes every finite extension of the minimum.
+    fn match_span(
+        &mut self,
+        span: &Span,
+        fuel: &mut usize,
+    ) -> Option<u16> {
+        let mut set = u16::from(span.end == TapeEnd::Blanks);
+        for block in span.span.iter().rev() {
+            for _ in 0..block.count.minimum() {
+                *fuel = fuel.checked_sub(1)?;
+                let next = self.prepend(set, block.color)?;
+                if next == set {
+                    break;
+                }
+                set = next;
+            }
+            if block.count.is_indef() {
+                loop {
+                    *fuel = fuel.checked_sub(1)?;
+                    let next = self.prepend(set, block.color)?;
+                    if next == set {
+                        break;
+                    }
+                    let mut union = self.sets[usize::from(set)].clone();
+                    for (bits, extra) in union
+                        .iter_mut()
+                        .zip(&self.sets[usize::from(next)])
+                    {
+                        *bits |= *extra;
+                    }
+                    let joined = self.intern(union)?;
+                    if joined == set {
+                        break;
+                    }
+                    set = joined;
+                }
+            }
+        }
+        Some(set)
+    }
+
+    fn accepts(&self, set: u16, frame: u16) -> bool {
+        let i = usize::from(frame);
+        self.sets[usize::from(set)][i / 64] & (1_u64 << (i % 64)) != 0
+    }
+
+    fn prepend(&mut self, set: u16, color: Color) -> Option<u16> {
+        if let Some(&id) = self.transitions.get(&(set, color)) {
+            return Some(id);
+        }
+        // Resource exhaustion aborts the proof, never an individual path.
+        if self.transitions.len() >= 0x0800 {
+            return None;
+        }
+        let mut bits = vec![0_u64; self.frames.len().div_ceil(64)];
+        for (i, (half, tails)) in self.frames.iter().enumerate() {
+            if *half & 15 == u16::from(color)
+                && tails.iter().any(|&tail| self.accepts(set, tail))
+            {
+                bits[i / 64] |= 1_u64 << (i % 64);
+            }
+        }
+        let id = self.intern(bits)?;
+        self.transitions.insert((set, color), id);
+        Some(id)
+    }
+}
+
+struct CrossingProduct<'a> {
+    paths: &'a CrossingPaths,
+    sides: [FrameSets<'a>; 2],
+}
+
+impl<'a> CrossingProduct<'a> {
+    fn new(paths: &'a CrossingPaths) -> Self {
+        Self {
+            paths,
+            sides: [0, 1].map(|i| FrameSets::new(&paths.frames[i])),
+        }
+    }
+
+    fn allows(&self, node: RegularNode) -> bool {
+        self.matches(
+            (node.state, node.scan),
+            node.sides.map(|side| side.frames),
+        )
+    }
+
+    fn matches(&self, slot: (usize, usize), sets: [u16; 2]) -> bool {
+        self.paths.slots.get(&slot).is_some_and(|pairs| {
+            pairs.iter().any(|&[left, right]| {
+                self.sides[0].accepts(sets[0], left)
+                    && self.sides[1].accepts(sets[1], right)
+            })
+        })
+    }
+
+    fn allows_config(
+        &mut self,
+        cfg: &Config,
+        fuel: &mut usize,
+    ) -> Option<bool> {
+        let slot = (usize::from(cfg.state), usize::from(cfg.tape.scan));
+        let left = self.sides[0].match_span(&cfg.tape.lspan, fuel)?;
+        let right = self.sides[1].match_span(&cfg.tape.rspan, fuel)?;
+        Some(self.matches(slot, [left, right]))
+    }
+}
+
 // Backward NFA. A state names a set of stacks by its first five
 // symbols and whether a nonzero is guaranteed beyond those symbols.
 // Short prefixes end in a wildcard. The empty wildcard pops any color.
 // Edges point from a pushed stack to its possible one-cell residuals.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct RegularHalf {
+    frames: u16,
     cells: FiveCells,
     len: u8,
     ink: bool,
@@ -4112,28 +4273,74 @@ struct RegularHalf {
 
 impl RegularHalf {
     const ANY: Self = Self {
+        frames: 0,
         cells: [0; 5],
         len: 0,
         ink: false,
     };
     const ZERO: Self = Self {
+        frames: 0,
         cells: [0; 5],
         len: 5,
         ink: false,
     };
 
     #[expect(clippy::many_single_char_names)]
-    fn push(self, color: Color) -> Self {
+    fn push(
+        self,
+        color: Color,
+        side: usize,
+        product: &mut Option<CrossingProduct<'_>>,
+    ) -> Option<Self> {
         let [a, b, c, d, e] = self.cells;
-        Self {
+        Some(Self {
+            frames: match product {
+                Some(index) => {
+                    index.sides[side].prepend(self.frames, color)?
+                },
+                None => 0,
+            },
             cells: [color, a, b, c, d],
             len: (self.len + 1).min(5),
             ink: self.ink || e != 0,
-        }
+        })
     }
 
     fn can_be_blank(self) -> bool {
         !self.ink && self.cells == [0; 5]
+    }
+
+    // Before a pop is resolved, only the remaining visible cells and
+    // any guaranteed remote ink are known. Never pad a wildcard with zeros.
+    const fn after_pop(self) -> Self {
+        let [_, b, c, d, e] = self.cells;
+        Self {
+            frames: 0, // Wildcard until replay restores the actual tail.
+            cells: [b, c, d, e, 0],
+            len: self.len.saturating_sub(1),
+            ink: self.ink,
+        }
+    }
+
+    // Crossing halves store nearest-first nibbles and one remote-ink bit.
+    // A clear ink flag in the NFA allows either kind of continuation.
+    fn crossing_requirement(self, depth: usize) -> Option<(u16, u16)> {
+        let cells = &self.cells[..usize::from(self.len)];
+        let known = cells.len().min(depth);
+        let mut mask = (1_u16 << (4 * known)) - 1;
+        let mut value = 0_u16;
+        for &color in cells[..known].iter().rev() {
+            if color >= 16 {
+                return None;
+            }
+            value = (value << 4) | u16::from(color);
+        }
+        if self.ink || cells[known..].iter().any(|&color| color != 0) {
+            let dirty = 1_u16 << (4 * depth);
+            mask |= dirty;
+            value |= dirty;
+        }
+        Some((mask, value))
     }
 
     fn prefix(self) -> (FiveCells, usize) {
@@ -4148,34 +4355,52 @@ type RegularGraph =
 
 fn regular_seed(
     graph: &mut RegularGraph,
+    product: &mut Option<CrossingProduct<'_>>,
     side: usize,
     span: &Span,
-) -> Option<RegularHalf> {
-    // The current targets have empty sides or one exact neighbor.
-    // Unsupported seed formats make this pass inconclusive.
-    let mut head = if span.end == TapeEnd::Blanks {
-        RegularHalf::ZERO
-    } else {
-        RegularHalf::ANY
-    };
-    if head == RegularHalf::ZERO {
+    budget: &mut usize,
+) -> Option<Vec<RegularHalf>> {
+    let mut head = RegularHalf::ANY;
+    if span.end == TapeEnd::Blanks {
+        head = RegularHalf::ZERO;
+        head.frames = u16::from(product.is_some());
         let edges = graph.entry((side, head)).or_default();
         if edges.tails.is_empty() {
             edges.tails.push(head);
         }
     }
+    let mut heads = vec![head];
+    let mut next = Vec::new();
     for block in span.span.iter().rev() {
-        if !block.count.is_single() {
-            return None;
+        #[expect(clippy::iter_with_drain)]
+        for mut tail in heads.drain(..) {
+            let mut remaining = block.count.minimum();
+            loop {
+                *budget = budget.checked_sub(1)?;
+                let pushed = tail.push(block.color, side, product)?;
+                let edges = graph.entry((side, pushed)).or_default();
+                if !edges.tails.contains(&tail) {
+                    edges.tails.push(tail);
+                }
+                remaining = remaining.saturating_sub(1);
+                // Once the push is a self-loop, all longer repetitions
+                // have this same head. The loop itself must be published.
+                if (remaining == 0 || pushed == tail)
+                    && !next.contains(&pushed)
+                {
+                    next.push(pushed);
+                }
+                if pushed == tail
+                    || (remaining == 0 && !block.count.is_indef())
+                {
+                    break;
+                }
+                tail = pushed;
+            }
         }
-        let pushed = head.push(block.color);
-        let edges = graph.entry((side, pushed)).or_default();
-        if !edges.tails.contains(&head) {
-            edges.tails.push(head);
-        }
-        head = pushed;
+        core::mem::swap(&mut heads, &mut next);
     }
-    Some(head)
+    Some(heads)
 }
 
 // Only an exhausted worklist certifies exclusion. In particular, a new
@@ -4183,23 +4408,85 @@ fn regular_seed(
 // Whole nodes retain the pairing of left and right stack languages.
 fn regular_closure<const S: usize, const C: usize>(
     instrs: &BkwInstrs<S, C>,
+    prepared: &BkwPrepared<S, C>,
+    windows: Option<&FiveCellWindows>,
+) -> Option<usize> {
+    let crossings = prepared
+        .crossing_contexts
+        .as_ref()
+        .or(prepared.regular_crossings.as_ref());
+    regular_pass(instrs, &prepared.configs, windows, crossings, None)
+        .or_else(|| {
+            // If preparation exhausted every small table, try one
+            // writer graph using the final refined window relation.
+            let fallback;
+            let table = if let Some(table) = crossings {
+                table
+            } else {
+                fallback = CrossingContexts::build::<
+                    { CrossingContexts::WRITER_ONLY },
+                    false,
+                    S,
+                    C,
+                >(
+                    instrs,
+                    1,
+                    &prepared.win_possible,
+                    0x0800,
+                    0x2000,
+                )?
+                .0;
+                &fallback
+            };
+            let paths = table.paths.as_deref()?;
+            regular_pass(
+                instrs,
+                &prepared.configs,
+                windows,
+                Some(table),
+                Some(CrossingProduct::new(paths)),
+            )
+        })
+}
+
+#[expect(clippy::similar_names)]
+fn regular_pass<const S: usize, const C: usize>(
+    instrs: &BkwInstrs<S, C>,
     targets: &Configs,
     windows: Option<&FiveCellWindows>,
+    crossings: Option<&CrossingContexts>,
+    mut product: Option<CrossingProduct<'_>>,
 ) -> Option<usize> {
     let mut graph = RegularGraph::new();
     let mut pending = Vec::new();
     let mut seen = Set::new();
-    let mut budget: usize = 0x0001_0000;
+    let mut seed_budget: usize = 0x2000;
     for config in targets {
-        pending.push(RegularNode {
-            state: usize::from(config.state),
-            scan: usize::from(config.tape.scan),
-            sides: [
-                regular_seed(&mut graph, 0, &config.tape.lspan)?,
-                regular_seed(&mut graph, 1, &config.tape.rspan)?,
-            ],
-        });
+        let mut seed = |side, span: &Span| {
+            regular_seed(
+                &mut graph,
+                &mut product,
+                side,
+                span,
+                &mut seed_budget,
+            )
+        };
+        let left = seed(0, &config.tape.lspan)?;
+        let right = seed(1, &config.tape.rspan)?;
+        for &l in &left {
+            for &r in &right {
+                if pending.len() >= 0x2000 {
+                    return None;
+                }
+                pending.push(RegularNode {
+                    state: usize::from(config.state),
+                    scan: usize::from(config.tape.scan),
+                    sides: [l, r],
+                });
+            }
+        }
     }
+    let mut budget: usize = 0x0001_0000;
     let mut incoming: [Vec<(usize, BkwWriter)>; S] =
         core::array::from_fn(|_| Vec::new());
     for (print, writers) in instrs.writers.iter().enumerate() {
@@ -4219,6 +4506,11 @@ fn regular_closure<const S: usize, const C: usize>(
             && node.scan == 0
             && left.can_be_blank()
             && right.can_be_blank()
+            // Frame zero is the actual infinite blank seed on each side.
+            && product.as_ref().is_none_or(|index| {
+                index.sides[0].accepts(left.frames, 0)
+                    && index.sides[1].accepts(right.frames, 0)
+            })
         {
             return None;
         }
@@ -4231,6 +4523,11 @@ fn regular_closure<const S: usize, const C: usize>(
         }) {
             continue;
         }
+        if crossings.is_some_and(|table| !table.allows_regular(node))
+            || product.as_ref().is_some_and(|index| !index.allows(node))
+        {
+            continue;
+        }
         for &(print, writer) in &incoming[node.state] {
             budget = budget.checked_sub(1)?;
             let pull = usize::from(!writer.shift);
@@ -4240,7 +4537,30 @@ fn regular_closure<const S: usize, const C: usize>(
                 continue;
             }
             let old = node.sides[push];
-            let new = old.push(Color::try_from(node.scan).ok()?);
+            let new = old.push(
+                Color::try_from(node.scan).ok()?,
+                push,
+                &mut product,
+            )?;
+            let mut request = RegularNode {
+                state: writer.state,
+                scan: writer.scan,
+                sides: node.sides,
+            };
+            request.sides[push] = new;
+            // Check the predecessor before publishing a shared edge.
+            // A future pop can only specialize this partial predecessor.
+            // The exact residual is checked again when its node is visited.
+            if let Some(table) = crossings {
+                request.sides[pull] = top.after_pop();
+                if !table.allows_regular(request)
+                    || product
+                        .as_ref()
+                        .is_some_and(|index| !index.allows(request))
+                {
+                    continue;
+                }
+            }
             let mut emit =
                 |mut child: RegularNode, side: usize, tail| {
                     budget = budget.checked_sub(1)?;
@@ -4252,12 +4572,6 @@ fn regular_closure<const S: usize, const C: usize>(
                 .entry((push, new))
                 .or_default()
                 .publish(old, push, &mut emit)?;
-            let mut request = RegularNode {
-                state: writer.state,
-                scan: writer.scan,
-                sides: node.sides,
-            };
-            request.sides[push] = new;
             if top == RegularHalf::ANY {
                 pending.push(request);
                 continue;
@@ -4793,7 +5107,7 @@ where
                         })
                         .as_ref()
                 });
-            regular_closure(instrs, &prepared.configs, windows)
+            regular_closure(instrs, &prepared, windows)
         })
     {
         if cfg!(debug_assertions) {
@@ -4977,6 +5291,328 @@ struct BalanceCandidates {
 struct RunCrossings {
     targets: Dict<(usize, usize), Vec<BlockTarget>>,
     cell_bits: usize,
+}
+
+// A segment is entered from an endpoint and executed until its first
+// exit. On exit the direction records which end was crossed.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Segment {
+    state: usize,
+    right: bool,
+    cells: Vec<usize>,
+}
+
+impl Segment {
+    fn extend(mut self) -> Self {
+        if self.right {
+            self.cells.push(0);
+        } else {
+            self.cells.insert(0, 0);
+        }
+        self.right = !self.right;
+        self
+    }
+
+    const fn entry(&self) -> usize {
+        if self.right { 0 } else { self.cells.len() - 1 }
+    }
+}
+
+// The two words denote a family with 2*k extra copies of one symbol.
+// Ambiguous insertion points within the same run denote the same family.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct SegmentFamily {
+    base: Segment,
+    longer: Vec<usize>,
+    outside: [bool; 2],
+}
+
+impl SegmentFamily {
+    fn insertion(a: &[usize], b: &[usize]) -> Option<usize> {
+        if b.len() != a.len() + 2 {
+            return None;
+        }
+        (0..=a.len()).find(|&i| {
+            b[i] == b[i + 1] && a[..i] == b[..i] && a[i..] == b[i + 2..]
+        })
+    }
+
+    fn successor(&self) -> Option<Self> {
+        let i = Self::insertion(&self.base.cells, &self.longer)?;
+        let mut longer = self.longer.clone();
+        longer.splice(i..i, [self.longer[i]; 2]);
+        Some(Self {
+            base: Segment {
+                state: self.base.state,
+                right: self.base.right,
+                cells: self.longer.clone(),
+            },
+            longer,
+            outside: self.outside,
+        })
+    }
+
+    fn extend(self) -> Self {
+        let mut longer = self.longer;
+        if self.base.right {
+            longer.push(0);
+        } else {
+            longer.insert(0, 0);
+        }
+        Self {
+            base: self.base.extend(),
+            longer,
+            outside: self.outside,
+        }
+    }
+
+    fn outside_of(&self, start: usize, end: usize) -> [bool; 2] {
+        [
+            self.outside[0]
+                || self.base.cells[..start].iter().any(|&c| c != 0),
+            self.outside[1]
+                || self.base.cells[end..].iter().any(|&c| c != 0),
+        ]
+    }
+}
+
+struct SegmentProof<'a, const S: usize, const C: usize> {
+    instrs: &'a BkwInstrs<S, C>,
+    search: &'a RunCrossings,
+    rules: Vec<(SegmentFamily, SegmentFamily)>,
+    fuel: usize,
+}
+
+impl<const S: usize, const C: usize> SegmentProof<'_, S, C> {
+    // An outside bit guarantees ink. A clear bit makes no promise.
+    // Ignoring neighbor tests enlarges the forbidden set.
+    fn advance(
+        &mut self,
+        tape: &mut Segment,
+        pos: usize,
+        outside: [bool; 2],
+    ) -> Option<()> {
+        self.fuel = self.fuel.checked_sub(1)?;
+        let scan = tape.cells[pos];
+        if let Some(goals) =
+            self.search.targets.get(&(tape.state, scan))
+        {
+            let ink = [
+                outside[0] || tape.cells[..pos].iter().any(|&c| c != 0),
+                outside[1]
+                    || tape.cells[pos + 1..].iter().any(|&c| c != 0),
+            ];
+            if goals.iter().any(|goal| {
+                !(goal.blank_sides[0] && ink[0]
+                    || goal.blank_sides[1] && ink[1])
+            }) {
+                return None;
+            }
+        }
+        let (print, right, state) =
+            self.instrs.get(tape.state, scan)?;
+        tape.cells[pos] = print;
+        tape.state = state;
+        tape.right = right;
+        Some(())
+    }
+
+    fn exit(
+        &mut self,
+        mut tape: Segment,
+        outside: [bool; 2],
+    ) -> Option<Segment> {
+        let mut pos = tape.entry();
+        while pos < tape.cells.len() {
+            self.advance(&mut tape, pos, outside)?;
+            pos = if tape.right {
+                pos + 1
+            } else {
+                pos.wrapping_sub(1)
+            };
+        }
+        Some(tape)
+    }
+
+    // Concrete exits propose a rule. Every proposed rule, even one used
+    // speculatively, must pass the symbolic successor check below.
+    fn propose(
+        &mut self,
+        input: SegmentFamily,
+    ) -> Option<SegmentFamily> {
+        if let Some((_, output)) =
+            self.rules.iter().find(|(key, _)| *key == input)
+        {
+            return Some(output.clone());
+        }
+        if self.rules.len() >= 64 {
+            return None;
+        }
+        SegmentFamily::insertion(&input.base.cells, &input.longer)?;
+        let base = self.exit(input.base.clone(), input.outside)?;
+        let other = self.exit(
+            Segment {
+                cells: input.longer.clone(),
+                ..input.base.clone()
+            },
+            input.outside,
+        )?;
+        if (base.state, base.right) != (other.state, other.right) {
+            return None;
+        }
+        SegmentFamily::insertion(&base.cells, &other.cells)?;
+        let output = SegmentFamily {
+            base,
+            longer: other.cells,
+            outside: input.outside,
+        };
+        self.rules.push((input, output.clone()));
+        Some(output)
+    }
+
+    // Prove input(k+1) -> output(k+1) using only rules at k. The head
+    // positions delimit the variable run in the two representative words.
+    #[expect(clippy::many_single_char_names)]
+    fn verify(&mut self, index: usize) -> Option<()> {
+        let input = self.rules[index].0.successor()?;
+        let expected = self.rules[index].1.successor()?;
+        let p = input.base.entry();
+        let q = if input.base.right { 0 } else { p + 2 };
+        let mut todo = vec![(input, p, q)];
+        let mut seen = Set::new();
+        while let Some((tape, p, q)) = todo.pop() {
+            self.fuel = self.fuel.checked_sub(1)?;
+            let n = tape.base.cells.len();
+            if p >= n {
+                if q >= n + 2 && tape == expected {
+                    return Some(());
+                }
+                continue;
+            }
+            if q >= n + 2 || !seen.insert((tape.clone(), p, q)) {
+                continue;
+            }
+            // A literal step must leave the insertion wholly on one side.
+            let x = &tape.base.cells;
+            let y = &tape.longer;
+            if x[p] == y[q]
+                && (SegmentFamily::insertion(&x[..p], &y[..q])
+                    .is_some()
+                    || SegmentFamily::insertion(
+                        &x[p + 1..],
+                        &y[q + 1..],
+                    )
+                    .is_some())
+            {
+                let mut next = tape.clone();
+                self.advance(&mut next.base, p, tape.outside)?;
+                next.longer[q] = next.base.cells[p];
+                let delta =
+                    if next.base.right { 1 } else { usize::MAX };
+                todo.push((
+                    next,
+                    p.wrapping_add(delta),
+                    q.wrapping_add(delta),
+                ));
+            }
+            // Enter a smaller-parameter segment from either end. The
+            // unchanged exterior must be identical in both words.
+            // Alignment determines the entry edge. The last move
+            // can point away from this segment after a reversal.
+            let right = p == q;
+            if !right && q != p + 2 {
+                continue;
+            }
+            for width in 1..=2 {
+                let start = if right {
+                    p
+                } else {
+                    (p + 1).wrapping_sub(width)
+                };
+                if start.saturating_add(width) > n {
+                    continue;
+                }
+                let end = start + width;
+                if x[..start] != y[..start] || x[end..] != y[end + 2..]
+                {
+                    continue;
+                }
+                let Some(out) = self.propose(SegmentFamily {
+                    base: Segment {
+                        state: tape.base.state,
+                        right,
+                        cells: x[start..end].to_vec(),
+                    },
+                    longer: y[start..end + 2].to_vec(),
+                    outside: tape.outside_of(start, end),
+                }) else {
+                    continue;
+                };
+                let mut next = tape.clone();
+                next.base.cells[start..end]
+                    .copy_from_slice(&out.base.cells);
+                next.longer[start..end + 2]
+                    .copy_from_slice(&out.longer);
+                next.base.state = out.base.state;
+                next.base.right = out.base.right;
+                let back = start.wrapping_sub(1);
+                let (a, b) = if out.base.right {
+                    (end, end + 2)
+                } else {
+                    (back, back)
+                };
+                todo.push((next, a, b));
+            }
+        }
+        None
+    }
+
+    fn closes(&mut self) -> Option<()> {
+        let mut start = Segment {
+            state: 0,
+            right: true,
+            cells: vec![0],
+        };
+        for width in 1..=8 {
+            let next = self.exit(start.clone(), [false; 2])?.extend();
+            if width >= 5 {
+                let later =
+                    self.exit(next.clone(), [false; 2])?.extend();
+                if (start.state, start.right)
+                    == (later.state, later.right)
+                    && SegmentFamily::insertion(
+                        &start.cells,
+                        &later.cells,
+                    )
+                    .is_some()
+                {
+                    self.rules.clear();
+                    let input = SegmentFamily {
+                        base: start.clone(),
+                        longer: later.cells,
+                        outside: [false; 2],
+                    };
+                    if let Some(first) = self.propose(input.clone())
+                        && let Some(second) =
+                            self.propose(first.extend())
+                        && second.extend() == input.successor()?
+                    {
+                        let mut index = 0;
+                        while index < self.rules.len()
+                            && self.verify(index).is_some()
+                        {
+                            index += 1;
+                        }
+                        if index == self.rules.len() {
+                            return Some(());
+                        }
+                    }
+                }
+            }
+            start = next;
+        }
+        None
+    }
 }
 
 // The ordinary candidate code 0 disables counting on that side. Keep
@@ -5227,6 +5863,15 @@ impl RunCrossings {
                     return Refuted(0);
                 }
             }
+        }
+        let mut proof = SegmentProof {
+            instrs,
+            search: &search,
+            rules: Vec::new(),
+            fuel: 0x1000,
+        };
+        if proof.closes().is_some() {
+            return Refuted(0);
         }
         result
     }
@@ -5624,6 +6269,7 @@ enum BinaryBlockExit {
 }
 
 struct CrossingContexts {
+    paths: Option<Box<CrossingPaths>>,
     depth: usize,
     by_slot: Dict<(usize, usize), Vec<[u16; 2]>>,
 }
@@ -6300,6 +6946,14 @@ impl CrossingContexts {
             Self::replay_crossing(&mut rows, node, next, pull, emit)?;
         }
         let mut by_slot = Dict::<_, Vec<_>>::new();
+        // Only completed, literal four-bit projections used by regular
+        // closure need the links. Residue metadata lives above the nibble.
+        let keep = CELL_BITS == 4
+            && !SPLIT_PARITY
+            && !halt_only
+            && MODULUS <= 3
+            && output_depth == depth;
+        let mut slots = Dict::<_, Vec<_>>::new();
         let remaining_nodes = node_limit - seen.len();
         for node in seen {
             let slot =
@@ -6307,6 +6961,9 @@ impl CrossingContexts {
             let pair = [0, 1].map(|side| {
                 rows[side][usize::from(node.sides[side])].half
             });
+            if keep {
+                slots.entry(slot).or_default().push(node.sides);
+            }
             let pairs = by_slot.entry(slot).or_default();
             if output_depth == 0 {
                 // Only four joint blank/nonblank combinations are possible.
@@ -6339,6 +6996,18 @@ impl CrossingContexts {
         }
         Some((
             Self {
+                paths: keep.then(|| {
+                    Box::new(CrossingPaths {
+                        slots,
+                        frames: rows.map(|side| {
+                            side.into_iter()
+                                .map(|frame| {
+                                    (frame.half, frame.links.tails)
+                                })
+                                .collect()
+                        }),
+                    })
+                }),
                 depth: output_depth,
                 by_slot,
             },
@@ -6667,6 +7336,29 @@ impl CrossingContexts {
         ) else {
             return false;
         };
+        self.matches_pair(pairs, [(lm, lv), (rm, rv)])
+    }
+
+    fn allows_regular(&self, node: RegularNode) -> bool {
+        let Some(pairs) = self.by_slot.get(&(node.state, node.scan))
+        else {
+            return false;
+        };
+        let [Some(left), Some(right)] = node
+            .sides
+            .map(|side| side.crossing_requirement(self.depth))
+        else {
+            // An unencodable prefix cannot justify pruning.
+            return true;
+        };
+        self.matches_pair(pairs, [left, right])
+    }
+
+    fn matches_pair(
+        &self,
+        pairs: &[[u16; 2]],
+        [(lm, lv), (rm, rv)]: [(u16, u16); 2],
+    ) -> bool {
         // Wide tables contain only literals and the dirty bit. Shallow
         // residue tables also carry higher bits, so they use masked matching.
         if self.depth >= 2
@@ -7043,6 +7735,8 @@ struct BkwPrepared<const s: usize, const c: usize> {
     wide_windows: OnceCell<Option<FiveCellWindows>>,
     run_windows: OnceCell<Option<FiveCellWindows>>,
     crossing_contexts: Option<CrossingContexts>,
+    // Keep a completed shallow projection only if the wide build missed.
+    regular_crossings: Option<CrossingContexts>,
     configs: Configs,
     phase_filters: PhaseFilters<s, c>,
     win_possible: WinPossible<s, c>,
@@ -9273,6 +9967,8 @@ where
             ),
         };
 
+    #[expect(clippy::useless_let_if_seq)]
+    let mut regular_crossings = None;
     if let Some((contexts, ..)) =
         CrossingContexts::build::<2, false, s, c>(
             instrs,
@@ -9291,6 +9987,7 @@ where
             initial_crossings = None;
             initial_any = None;
         }
+        regular_crossings = Some(contexts);
     }
 
     if let Some((contexts, ..)) =
@@ -9310,6 +10007,7 @@ where
             initial_crossings = None;
             initial_any = None;
         }
+        regular_crossings = Some(contexts);
     } else if let Some((contexts, ..)) =
         CrossingContexts::build::<
             { CrossingContexts::WRITER_ONLY },
@@ -9324,6 +10022,7 @@ where
         if configs.is_empty() {
             return None;
         }
+        regular_crossings = Some(contexts);
     }
 
     // Reduce the exact local-window relation jointly with whole-side
@@ -9634,13 +10333,18 @@ where
         return None;
     }
 
+    let crossing_contexts = crossing_contexts.into_inner().flatten();
+    if crossing_contexts.is_some() {
+        regular_crossings = None;
+    }
     Some(BkwPrepared {
         early_probe_count,
         pair_search,
         regular_result: OnceCell::new(),
         wide_windows: OnceCell::new(),
         run_windows: OnceCell::new(),
-        crossing_contexts: crossing_contexts.into_inner().flatten(),
+        crossing_contexts,
+        regular_crossings,
         configs,
         phase_filters,
         win_possible,
@@ -9714,6 +10418,13 @@ fn cant_reach_once<const s: usize, const c: usize>(
 ) -> BackwardResult {
     let mut configs = prepared.configs.clone();
     let mut blanks = get_blanks(&configs);
+    let paths = prepared
+        .crossing_contexts
+        .as_ref()
+        .or(prepared.regular_crossings.as_ref())
+        .and_then(|table| table.paths.as_deref());
+    let mut path_filter = None;
+    let mut path_fuel = 0x0001_0000_usize;
 
     // Optional exact historical repeat filter, enabled only for `twostep`.
     // Exact Tape equality resolves hash collisions without relying on hash
@@ -9766,7 +10477,7 @@ fn cant_reach_once<const s: usize, const c: usize>(
                 prepared.regular_result.get_or_init(|| {
                     regular_closure(
                         instrs,
-                        &prepared.configs,
+                        prepared,
                         cached.and_then(Option::as_ref),
                     )
                 })
@@ -9799,6 +10510,28 @@ fn cant_reach_once<const s: usize, const c: usize>(
         {
             configs.retain_mut(|config| {
                 windows.refine(config.state, &mut config.tape)
+            });
+        }
+
+        // Use complete crossing paths on persistent or broad frontiers.
+        // Missing tables and exhausted resources leave the branch live.
+        if path_fuel != 0
+            && (step >= 16 || configs.len() >= 8)
+            && let Some(paths) = paths
+        {
+            let index = path_filter
+                .get_or_insert_with(|| CrossingProduct::new(paths));
+            configs.retain(|cfg| {
+                if path_fuel == 0 {
+                    return true;
+                }
+                if let Some(allowed) =
+                    index.allows_config(cfg, &mut path_fuel)
+                {
+                    return allowed;
+                }
+                path_fuel = 0;
+                true
             });
         }
 
@@ -9839,6 +10572,33 @@ fn cant_reach_once<const s: usize, const c: usize>(
         configs = stepped;
     }
 
+    // BKW has already checked shorter paths for the initial tape.
+    // The complete surviving frontier is a necessary cut for any
+    // remaining witness. Never seed from a partially expanded layer.
+    if steps >= 8
+        && !configs.is_empty()
+        && configs.len() <= MAX_STACK_DEPTH
+    {
+        let crossings = prepared
+            .crossing_contexts
+            .as_ref()
+            .or(prepared.regular_crossings.as_ref());
+        let windows = prepared
+            .run_windows
+            .get()
+            .and_then(Option::as_ref)
+            .or_else(|| {
+                prepared.wide_windows.get().and_then(Option::as_ref)
+            });
+        if let Some(size) =
+            regular_pass(instrs, &configs, windows, crossings, None)
+        {
+            if cfg!(debug_assertions) {
+                println!("frontier-closure | {steps} | {size} nodes");
+            }
+            return Refuted(steps);
+        }
+    }
     StepLimit
 }
 
