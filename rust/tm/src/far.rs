@@ -1,6 +1,6 @@
-//! FAR/MITM non-halting prover
+//! FAR non-halting prover
 //!
-//! Self-contained FAR decider with MITMWFAR folded into `far_cant_halt`, implemented as methods on `Prog`.
+//! Self-contained FAR decider, implemented as methods on `Prog`.
 //!
 //! Works for **any number of tape colors** (`COLORS >= 2`) and typical Busy Beaver
 //! sizes (e.g. `states <= 8`, `colors <= 8`).
@@ -13,7 +13,7 @@
 //! ```
 //!
 //! Behavior:
-//! - Returns `true` only when FAR or MITM/WFAR proves that the machine cannot halt.
+//! - Returns `true` only when FAR proves that the machine cannot halt.
 //! - Returns `false` otherwise (it may halt, or FAR ran out of budgets).
 //!
 //! # How the argument works
@@ -229,32 +229,6 @@ const FAR_RS_LEN_H: usize = 8;
 const FAR_RS_MNC: u8 = 2;
 const FAR_RS_STRICT: bool = true;
 
-// MITM parameters -------------------------------------------------------------
-
-const MITM_DEAD: usize = 1;
-const MITM_MAX_FINITE_INTERVAL: i32 = 100;
-const MITM_MAX_TRANSITIONS: usize = 10;
-const MITM_MAX_WEIGHT_PAIRS: usize = 1;
-
-// Rejection paths are local to one closed MITM skeleton and memory profile.
-// They are only replayed as exact concrete abstract paths; a replay hit rejects
-// a candidate but is never used to certify a non-target proof.
-const MITM_MAX_REJECT_PATHS: usize = 4;
-const MITM_MAX_REJECT_PATH_LEN: usize = 256;
-const MITM_MAX_REJECT_PARENTS: usize = 4096;
-
-/// MITM finite-memory refinements tried for every closed DFA skeleton and
-/// every weight assignment.  Keeping these in one shared portfolio avoids
-/// re-enumerating the same DFA skeleton separately for each memory profile.
-const MITM_MEMORY_PROFILES: &[MitmMemory] = &[
-    MitmMemory::new(0, 0),
-    MitmMemory::new(1, 0),
-    MitmMemory::new(0, 1),
-    MitmMemory::new(1, 1),
-    MitmMemory::new(2, 0),
-    MitmMemory::new(0, 2),
-];
-
 // -----------------------------------------------------------------------------
 // Public method on Prog
 // -----------------------------------------------------------------------------
@@ -267,7 +241,7 @@ impl<const STATES: usize, const COLORS: usize> Prog<STATES, COLORS> {
     /// additional larger block lengths (up to the internal safety caps).
     ///
     /// Returns:
-    /// - `true` iff FAR or MITM/WFAR proved the machine cannot halt.
+    /// - `true` iff FAR proved the machine cannot halt.
     /// - `false` otherwise.
     pub fn far_cant_halt(&self, block: usize) -> bool {
         self.far_cant_target(block, Goal::Halt)
@@ -279,7 +253,7 @@ impl<const STATES: usize, const COLORS: usize> Prog<STATES, COLORS> {
     /// after time 0.  The initial all-zero tape is ignored.  Every blanking event
     /// after time 0 has a first occurrence, and that occurrence must be a concrete
     /// transition that reads a nonzero symbol, writes zero, and leaves every other
-    /// tape cell zero. FAR and MITM use that last-erasing transition as the
+    /// tape cell zero. FAR uses that last-erasing transition as the
     /// target rather than a history-tagged all-zero endpoint.
     /// For summary FAR, Blank uses a product DFA whose state contains both the
     /// configured history summary and an exact all-semantically-blank bit.  This
@@ -472,12 +446,15 @@ impl WordInterner {
         id
     }
 
-    fn get(&self, id: WordId) -> &Word {
-        &self.words[id.0 as usize]
+    // The canonical zero word is interned first. Semantic blankness
+    // of history-tagged colors still goes through GetInstr::is_blank.
+    fn is_zero(&self, id: WordId) -> bool {
+        debug_assert_eq!(id.0 == 0, self.get(id).is_zero());
+        id.0 == 0
     }
 
-    fn clone_word(&self, id: WordId) -> Word {
-        self.get(id).clone()
+    fn get(&self, id: WordId) -> &Word {
+        &self.words[id.0 as usize]
     }
 }
 
@@ -493,6 +470,7 @@ struct WordUpdateLemma {
 /// Cached result of an exact simulation within one FAR block.  `hit_blank` on
 /// a local loop is used only by the deferred-Blank closure; ordinary FAR stops
 /// at the first target and therefore never returns a target-bearing local loop.
+#[expect(variant_size_differences)]
 #[derive(Clone, Copy, Debug)]
 enum WordUpdateOutcome {
     Exit(WordUpdateLemma),
@@ -537,6 +515,7 @@ struct RawWordUpdateLemma {
     hit_blank: bool,
 }
 
+#[expect(variant_size_differences)]
 #[derive(Clone, Debug)]
 enum RawWordUpdateOutcome {
     Exit(RawWordUpdateLemma),
@@ -715,7 +694,9 @@ impl<T: Copy + Default + core::fmt::Debug, const N: usize>
     }
 }
 
-#[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Debug, Hash)]
+#[derive(
+    Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd, Debug, Hash,
+)]
 struct RepeatWord {
     w: WordId,
     n: u8,
@@ -747,7 +728,7 @@ impl Summary for Ng1Summary {
         words: &mut WordInterner,
         _config: (),
     ) -> Result<(), SummaryOverflow> {
-        if self.q.is_empty() && words.get(w).is_zero() {
+        if self.q.is_empty() && words.is_zero(w) {
             return Ok(());
         }
         if self.q.len() == FAR_NG1_N {
@@ -758,7 +739,7 @@ impl Summary for Ng1Summary {
     }
 
     fn may_be_all_zero_context(&self, words: &WordInterner) -> bool {
-        self.q.iter().all(|&w| words.get(w).is_zero())
+        self.q.iter().all(|&w| words.is_zero(w))
     }
 }
 
@@ -789,7 +770,7 @@ impl<const TAIL_H: usize, const POS_MOD: usize> Summary
         words: &mut WordInterner,
         _config: (),
     ) -> Result<(), SummaryOverflow> {
-        if self.q.is_empty() && words.get(w).is_zero() {
+        if self.q.is_empty() && words.is_zero(w) {
             return Ok(());
         }
 
@@ -809,8 +790,8 @@ impl<const TAIL_H: usize, const POS_MOD: usize> Summary
     }
 
     fn may_be_all_zero_context(&self, words: &WordInterner) -> bool {
-        self.q.iter().all(|&w| words.get(w).is_zero())
-            && self.q0.iter().all(|&w| words.get(w).is_zero())
+        self.q.iter().all(|&w| words.is_zero(w))
+            && self.q0.iter().all(|&w| words.is_zero(w))
     }
 }
 
@@ -836,7 +817,7 @@ impl Summary for NgSetSummary {
         words: &mut WordInterner,
         _config: (),
     ) -> Result<(), SummaryOverflow> {
-        if self.q.is_empty() && words.get(w).is_zero() {
+        if self.q.is_empty() && words.is_zero(w) {
             return Ok(());
         }
 
@@ -862,10 +843,11 @@ impl Summary for NgSetSummary {
     }
 
     fn may_be_all_zero_context(&self, words: &WordInterner) -> bool {
-        self.q.iter().all(|&w| words.get(w).is_zero())
-            && self.lru.iter().all(|ngram| {
-                ngram.iter().all(|&w| words.get(w).is_zero())
-            })
+        self.q.iter().all(|&w| words.is_zero(w))
+            && self
+                .lru
+                .iter()
+                .all(|ngram| ngram.iter().all(|&w| words.is_zero(w)))
     }
 }
 
@@ -875,7 +857,7 @@ struct LruPairSummary {
         WordId,
         { FAR_LRU_PAIR_LEN_H_NO_LRU + FAR_LRU_PAIR_LEN_H_TAIL },
     >,
-    lru: Vec<(WordId, WordId)>,
+    lru: InlineVec<(WordId, WordId), FAR_LRU_PAIR_LEN_H>,
 }
 
 impl Summary for LruPairSummary {
@@ -884,7 +866,7 @@ impl Summary for LruPairSummary {
     fn new(_config: ()) -> Self {
         Self {
             q: InlineVec::new(),
-            lru: Vec::new(),
+            lru: InlineVec::new(),
         }
     }
 
@@ -894,7 +876,7 @@ impl Summary for LruPairSummary {
         words: &mut WordInterner,
         _config: (),
     ) -> Result<(), SummaryOverflow> {
-        if self.q.is_empty() && words.get(w).is_zero() {
+        if self.q.is_empty() && words.is_zero(w) {
             return Ok(());
         }
 
@@ -914,7 +896,7 @@ impl Summary for LruPairSummary {
                 - FAR_LRU_PAIR_LEN_H_NO_LRU
                 - FAR_LRU_PAIR_LEN_H_TAIL;
             if self.lru.len() >= max_lru {
-                self.lru.pop();
+                let _ = self.lru.pop();
             }
         }
         self.lru.insert(0, pair);
@@ -925,10 +907,11 @@ impl Summary for LruPairSummary {
     }
 
     fn may_be_all_zero_context(&self, words: &WordInterner) -> bool {
-        self.q.iter().all(|&w| words.get(w).is_zero())
-            && self.lru.iter().all(|&(a, b)| {
-                words.get(a).is_zero() && words.get(b).is_zero()
-            })
+        self.q.iter().all(|&w| words.is_zero(w))
+            && self
+                .lru
+                .iter()
+                .all(|&(a, b)| words.is_zero(a) && words.is_zero(b))
     }
 }
 
@@ -957,7 +940,7 @@ impl Summary for SetPairSummary {
         words: &mut WordInterner,
         _config: (),
     ) -> Result<(), SummaryOverflow> {
-        if self.q.is_empty() && words.get(w).is_zero() {
+        if self.q.is_empty() && words.is_zero(w) {
             return Ok(());
         }
 
@@ -986,14 +969,17 @@ impl Summary for SetPairSummary {
     }
 
     fn may_be_all_zero_context(&self, words: &WordInterner) -> bool {
-        self.q.iter().all(|&w| words.get(w).is_zero())
-            && self.lru.iter().all(|&(a, b)| {
-                words.get(a).is_zero() && words.get(b).is_zero()
-            })
+        self.q.iter().all(|&w| words.is_zero(w))
+            && self
+                .lru
+                .iter()
+                .all(|&(a, b)| words.is_zero(a) && words.is_zero(b))
     }
 }
 
-#[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Debug, Hash)]
+#[derive(
+    Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd, Debug, Hash,
+)]
 struct RwlModWord {
     w: WordId,
     n: u8,
@@ -1023,7 +1009,8 @@ impl RwlModWord {
 /// case, while `(len1=0,len2=8)` preferentially keeps older history.
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Debug, Hash)]
 struct RwlModSummary {
-    q: Vec<RwlModWord>,
+    // One extra slot for the prepend before limit_length.
+    q: InlineVec<RwlModWord, 9>,
 }
 
 impl RwlModSummary {
@@ -1043,8 +1030,11 @@ impl RwlModSummary {
 impl Summary for RwlModSummary {
     type Config = (u8, u8, u8, u8);
 
-    fn new(_config: Self::Config) -> Self {
-        Self { q: Vec::new() }
+    fn new(config: Self::Config) -> Self {
+        assert!(usize::from(config.2) + usize::from(config.3) <= 8);
+        Self {
+            q: InlineVec::new(),
+        }
     }
 
     fn push(
@@ -1058,7 +1048,7 @@ impl Summary for RwlModSummary {
         // Upstream's distinguished state is the empty list, with a self-loop
         // on an all-zero FAR block.
         if self.q.is_empty() {
-            if !words.get(w).is_zero() {
+            if !words.is_zero(w) {
                 self.q.push(RwlModWord::new(w));
             }
             return Ok(());
@@ -1083,7 +1073,7 @@ impl Summary for RwlModSummary {
     }
 
     fn may_be_all_zero_context(&self, words: &WordInterner) -> bool {
-        self.q.iter().all(|rw| words.get(rw.w).is_zero())
+        self.q.iter().all(|rw| words.is_zero(rw.w))
     }
 }
 
@@ -1096,7 +1086,8 @@ impl Summary for RwlModSummary {
 /// after removing the `LRU_n`-th duplicate of its new head.
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Debug, Hash)]
 struct UpstreamCpsLruSummary {
-    x12: Vec<WordId>,
+    // Five retained entries plus one temporary prepend.
+    x12: InlineVec<WordId, 6>,
     x3: InlineVec<WordId, 2>,
 }
 
@@ -1124,28 +1115,17 @@ impl UpstreamCpsLruSummary {
         }
 
         let head = self.x12[len1];
-        let mut out = Vec::with_capacity(len1.saturating_add(len2));
-        out.extend_from_slice(&self.x12[..len1]);
-        out.push(head);
-
         let mut matching_seen = 0_u8;
-        let mut removed = false;
-        for &item in &self.x12[len1 + 1..] {
-            if !removed && item == head {
+        for i in len1 + 1..self.x12.len() {
+            if self.x12[i] == head {
                 if matching_seen == lru_n {
-                    removed = true;
-                    continue;
+                    self.x12.remove(i);
+                    break;
                 }
                 matching_seen += 1;
             }
-
-            if out.len() - len1 == len2 {
-                break;
-            }
-            out.push(item);
         }
-
-        self.x12 = out;
+        self.x12.truncate(len1 + len2);
     }
 }
 
@@ -1153,9 +1133,10 @@ impl Summary for UpstreamCpsLruSummary {
     type Config = (u8, u8, u8, u8);
 
     fn new(config: Self::Config) -> Self {
+        assert!(usize::from(config.0) + usize::from(config.1) <= 5);
         debug_assert!(usize::from(config.2) <= 2);
         Self {
-            x12: Vec::new(),
+            x12: InlineVec::new(),
             x3: InlineVec::new(),
         }
     }
@@ -1170,7 +1151,7 @@ impl Summary for UpstreamCpsLruSummary {
 
         // Match upstream `is_s0`: the empty summary has a self-loop on the
         // canonical all-zero block.
-        if self.is_initial() && words.get(w).is_zero() {
+        if self.is_initial() && words.is_zero(w) {
             return Ok(());
         }
 
@@ -1183,8 +1164,8 @@ impl Summary for UpstreamCpsLruSummary {
     }
 
     fn may_be_all_zero_context(&self, words: &WordInterner) -> bool {
-        self.x12.iter().all(|&w| words.get(w).is_zero())
-            && self.x3.iter().all(|&w| words.get(w).is_zero())
+        self.x12.iter().all(|&w| words.is_zero(w))
+            && self.x3.iter().all(|&w| words.is_zero(w))
     }
 }
 
@@ -1192,7 +1173,7 @@ impl Summary for UpstreamCpsLruSummary {
     Clone, Eq, PartialEq, Ord, PartialOrd, Debug, Hash, Default,
 )]
 struct CpsLruCore {
-    ls: Vec<WordId>,
+    ls: InlineVec<WordId, { FAR_CPS_LRU_LEN_H + 1 }>,
 }
 
 impl CpsLruCore {
@@ -1223,7 +1204,7 @@ impl CpsLruCore {
     }
 
     fn may_be_all_zero_context(&self, words: &WordInterner) -> bool {
-        self.ls.iter().all(|&w| words.get(w).is_zero())
+        self.ls.iter().all(|&w| words.is_zero(w))
     }
 }
 
@@ -1267,7 +1248,7 @@ impl Summary for CpsLruSummary {
         words: &mut WordInterner,
         _config: (),
     ) -> Result<(), SummaryOverflow> {
-        self.core.push(w, words.get(w).is_zero());
+        self.core.push(w, words.is_zero(w));
         Ok(())
     }
 
@@ -1308,17 +1289,17 @@ impl Summary for CpsLruSigSummary {
         // Preserve the ordinary CPS-LRU convention that an arbitrarily long
         // leading all-zero tail is represented by the initial state.  Zero
         // blocks also leave the polynomial signature at zero in that state.
-        let initial_zero = self.core.ls.is_empty() && word.is_zero();
+        let initial_zero = self.core.ls.is_empty() && words.is_zero(w);
         if initial_zero {
             debug_assert!(self.sig.iter().all(|&x| x == 0));
         }
-        self.core.push(w, word.is_zero());
+        self.core.push(w, words.is_zero(w));
         Ok(())
     }
 
     fn may_be_all_zero_context(&self, words: &WordInterner) -> bool {
         // Every genuinely all-zero stack has zero residues.  Non-zero stacks may
-        // collide to zero, which is harmless: the exact zero_context DFA
+        // collide to zero, which is harmless: the exact canonical-zero DFA
         // reachability remains the authoritative blank-context test.
         self.sig.iter().all(|&x| x == 0)
             && self.core.may_be_all_zero_context(words)
@@ -1410,12 +1391,12 @@ impl Summary for CpsLruSigColorSummary {
         cps_lru_update_signature(&mut self.sig, word);
         self.colors.add_word(word);
 
-        let initial_zero = self.core.ls.is_empty() && word.is_zero();
+        let initial_zero = self.core.ls.is_empty() && words.is_zero(w);
         if initial_zero {
             debug_assert!(self.sig.iter().all(|&x| x == 0));
             debug_assert!(self.colors.is_empty());
         }
-        self.core.push(w, word.is_zero());
+        self.core.push(w, words.is_zero(w));
         Ok(())
     }
 
@@ -1456,7 +1437,7 @@ impl RngsModWord {
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Debug, Hash)]
 struct RngsModSummary {
     x0: InlineVec<WordId, FAR_RNGS_INLINE_NG_CAP>,
-    x2: Vec<InlineVec<WordId, FAR_RNGS_INLINE_NG_CAP>>,
+    x2: InlineVec<InlineVec<WordId, FAR_RNGS_INLINE_NG_CAP>, 3>,
     x1: Vec<RngsModWord>,
 }
 
@@ -1465,7 +1446,7 @@ impl RngsModSummary {
         ngram: &[WordId],
         words: &WordInterner,
     ) -> bool {
-        ngram.iter().all(|&wid| words.get(wid).is_zero())
+        ngram.iter().all(|&wid| words.is_zero(wid))
     }
 
     fn promote_ngram(
@@ -1475,22 +1456,27 @@ impl RngsModSummary {
         modulus: u8,
         len_h: u8,
     ) {
+        if len_h == 0 {
+            return;
+        }
         if let Some(pos) = self
             .x1
             .iter()
             .position(|old| old.w.as_slice() == w.as_slice())
         {
-            let mut old = self.x1.remove(pos);
+            self.x1[..=pos].rotate_right(1);
+            let old = &mut self.x1[0];
             old.n = old.n.saturating_add(1).min(mnc);
             if modulus != 0 {
                 old.phase = (old.phase + 1) % u32::from(modulus);
             }
-            self.x1.insert(0, old);
         } else {
+            // A cloned full history has no spare capacity. Evict first.
+            if self.x1.len() == usize::from(len_h) {
+                let _ = self.x1.pop();
+            }
             self.x1.insert(0, RngsModWord::new(w));
         }
-
-        self.x1.truncate(usize::from(len_h));
     }
 }
 
@@ -1499,9 +1485,10 @@ impl Summary for RngsModSummary {
 
     fn new(config: Self::Config) -> Self {
         debug_assert!(usize::from(config.2) <= FAR_RNGS_INLINE_NG_CAP);
+        assert!(config.4 <= 3);
         Self {
             x0: InlineVec::new(),
-            x2: Vec::new(),
+            x2: InlineVec::new(),
             x1: Vec::new(),
         }
     }
@@ -1517,7 +1504,7 @@ impl Summary for RngsModSummary {
         // Match upstream exactly: the distinguished zero self-loop tests only
         // whether x0 is empty.  In particular NG_n=0 intentionally leaves x0
         // empty forever, so later zero pushes are no-ops even if x1/x2 are live.
-        if self.x0.is_empty() && words.get(w).is_zero() {
+        if self.x0.is_empty() && words.is_zero(w) {
             return Ok(());
         }
 
@@ -1532,16 +1519,14 @@ impl Summary for RngsModSummary {
         }
         let current_ngram = self.x0;
 
-        if self.x2.len() == usize::from(bs_n) {
-            // `removelast (y::x2)` / `last (y::x2) y`: prepend the current
-            // n-gram, keep exactly bs_n staging entries, and promote the oldest.
+        if bs_n == 0 {
+            self.promote_ngram(current_ngram, mnc, modulus, len_h);
+        } else if self.x2.len() == usize::from(bs_n) {
+            let promoted = self.x2[usize::from(bs_n) - 1];
+            let _ = self.x2.pop();
             self.x2.insert(0, current_ngram);
-            let promoted = self.x2.pop().expect(
-                "RNGS_mod staging queue must contain current n-gram",
-            );
             self.promote_ngram(promoted, mnc, modulus, len_h);
         } else {
-            debug_assert!(self.x2.len() < usize::from(bs_n));
             self.x2.insert(0, current_ngram);
         }
 
@@ -1549,7 +1534,7 @@ impl Summary for RngsModSummary {
     }
 
     fn may_be_all_zero_context(&self, words: &WordInterner) -> bool {
-        self.x0.iter().all(|&wid| words.get(wid).is_zero())
+        self.x0.iter().all(|&wid| words.is_zero(wid))
             && self
                 .x2
                 .iter()
@@ -1563,7 +1548,7 @@ impl Summary for RngsModSummary {
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Debug, Hash)]
 struct RsModSummary {
-    q: Vec<RepeatWord>,
+    q: InlineVec<RepeatWord, { FAR_RS_LEN_H + 1 }>,
     q0: InlineVec<WordId, FAR_RS_NG_N>,
 }
 
@@ -1572,7 +1557,7 @@ impl Summary for RsModSummary {
 
     fn new(_config: ()) -> Self {
         Self {
-            q: Vec::new(),
+            q: InlineVec::new(),
             q0: InlineVec::new(),
         }
     }
@@ -1583,7 +1568,7 @@ impl Summary for RsModSummary {
         words: &mut WordInterner,
         _config: (),
     ) -> Result<(), SummaryOverflow> {
-        if self.q0.is_empty() && words.get(w).is_zero() {
+        if self.q0.is_empty() && words.is_zero(w) {
             return Ok(());
         }
 
@@ -1606,13 +1591,13 @@ impl Summary for RsModSummary {
     }
 
     fn may_be_all_zero_context(&self, words: &WordInterner) -> bool {
-        self.q0.iter().all(|&w| words.get(w).is_zero())
-            && self.q.iter().all(|rw| words.get(rw.w).is_zero())
+        self.q0.iter().all(|&w| words.is_zero(w))
+            && self.q.iter().all(|rw| words.is_zero(rw.w))
     }
 }
 
 fn promote_repeat_word(
-    q: &mut Vec<RepeatWord>,
+    q: &mut InlineVec<RepeatWord, { FAR_RS_LEN_H + 1 }>,
     key: WordId,
     len_h: usize,
     mnc: u8,
@@ -1762,18 +1747,15 @@ impl H3Interner {
     }
 
     fn intern(&mut self, value: H3) -> H3Id {
-        if let Some(&id) = self.ids.get(&value.0) {
-            return id;
-        }
-
-        let id = H3Id(
-            u32::try_from(self.values.len())
-                .expect("FAR H3 interner exceeded u32::MAX entries"),
-        );
-        self.values.push(value);
-        self.ids.insert(value.0, id);
-        self.todo.push(id);
-        id
+        *self.ids.entry(value.0).or_insert_with(|| {
+            let id =
+                H3Id(u32::try_from(self.values.len()).expect(
+                    "FAR H3 interner exceeded u32::MAX entries",
+                ));
+            self.values.push(value);
+            self.todo.push(id);
+            id
+        })
     }
 
     #[inline]
@@ -1813,13 +1795,14 @@ const fn dfa_push_key(w: WordId, from: DfaId) -> u64 {
 }
 
 /// Compact sorted fan-out for FAR relations. Most relation keys have only one
-/// target, so keep that first value inline and allocate a Vec only on the second
+/// target. Store up to two inline and allocate a Vec only on the third
 /// distinct target. Multi-target values stay sorted, which also removes the
 /// repeated collect+sort work from relation propagation.
 #[derive(Clone, Debug)]
 enum RelationValues<V> {
     Empty,
     One(V),
+    Two([V; 2]),
     Many(Vec<V>),
 }
 
@@ -1838,14 +1821,26 @@ impl<V: Copy> RelationValues<V> {
                 Ordering::Equal => false,
                 Ordering::Less => {
                     let old = *old;
-                    *self = Self::Many(vec![value, old]);
+                    *self = Self::Two([value, old]);
                     true
                 },
                 Ordering::Greater => {
                     let old = *old;
-                    *self = Self::Many(vec![old, value]);
+                    *self = Self::Two([old, value]);
                     true
                 },
+            },
+            Self::Two(pair) => {
+                let Err(pos) =
+                    pair.binary_search_by(|old| cmp(old, &value))
+                else {
+                    return false;
+                };
+                let mut values = Vec::with_capacity(4);
+                values.extend_from_slice(pair);
+                values.insert(pos, value);
+                *self = Self::Many(values);
+                true
             },
             Self::Many(values) => {
                 match values.binary_search_by(|old| cmp(old, &value)) {
@@ -1863,6 +1858,7 @@ impl<V: Copy> RelationValues<V> {
         match self {
             Self::Empty => &[],
             Self::One(value) => core::slice::from_ref(value),
+            Self::Two(pair) => pair,
             Self::Many(values) => values,
         }
     }
@@ -2320,6 +2316,8 @@ struct FarDecider<'a, P: GetInstr, S: Summary> {
     // Canonical all-zero FAR block, interned once per run.
     blank_word: WordId,
 
+    local: LocalTrace,
+
     // work counter
     work: u32,
 
@@ -2338,7 +2336,7 @@ struct FarDecider<'a, P: GetInstr, S: Summary> {
     id_collisions: Map<u64, Vec<DfaId>>,
     idr: Vec<DfaSummaryState<S>>,
 
-    pop: Vec<Vec<DfaEdge>>,
+    pop: Vec<RelationValues<DfaEdge>>,
     push: Map<u64, DfaId>,
     new_pops: Vec<(DfaId, DfaEdge)>,
 
@@ -2371,18 +2369,9 @@ struct FarDecider<'a, P: GetInstr, S: Summary> {
     // For each DFA state r, which machine states have H2(s,r).
     r_s: DfaStateRows,
 
-    // Legacy exact existential canonical-zero reachability used by Spinout.
-    // Blank does not use this side table: its semantic-zero provenance is part
-    // of `DfaSummaryState` itself, so it cannot be recombined across a lossy
-    // summary merge.
-    zero_context: Vec<bool>,
-    zero_push: Vec<Vec<DfaId>>,
-
     // Reusable buffers for relation propagation. These avoid allocating short
     // temporary Vecs just to break immutable borrows before mutating self.
     scratch_states: Vec<State>,
-    scratch_edges: Vec<DfaEdge>,
-    scratch_h2: Vec<H2>,
     scratch_h2b: Vec<H2b>,
     scratch_h3: Vec<H3Id>,
 }
@@ -2397,12 +2386,11 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
         let blank_product = self.goal.is_blank();
         let id0 = self.get_id(initial_summary, blank_product);
         debug_assert_eq!(id0, 1);
-        if !blank_product {
-            self.mark_zero_context(id0);
-        }
-
         let id1 = self.dfa_push_id(self.blank_word, id0)?;
-        debug_assert_eq!(id1, id0);
+        // Spinout relies on this invariant even in release builds.
+        if id1 != id0 {
+            return Err(StopReason::SummaryOverflow);
+        }
 
         Ok(self)
     }
@@ -2418,27 +2406,9 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
     fn ensure_dfa_capacity(&mut self, id: DfaId) {
         let idx = id as usize;
         if self.pop.len() <= idx {
-            self.pop.resize_with(idx + 1, Vec::new);
+            self.pop.resize_with(idx + 1, || RelationValues::Empty);
         }
         self.r_s.ensure(id);
-        if self.zero_context.len() <= idx {
-            self.zero_context.resize(idx + 1, false);
-        }
-        if self.zero_push.len() <= idx {
-            self.zero_push.resize_with(idx + 1, Vec::new);
-        }
-    }
-
-    fn mark_zero_context(&mut self, start: DfaId) {
-        let mut todo = vec![start];
-        while let Some(r) = todo.pop() {
-            self.ensure_dfa_capacity(r);
-            if self.zero_context[r as usize] {
-                continue;
-            }
-            self.zero_context[r as usize] = true;
-            todo.extend(self.zero_push[r as usize].iter().copied());
-        }
     }
 
     /// Blank is a semantic predicate on the base tape: a history-tagged
@@ -2451,7 +2421,7 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
                 .cells
                 .iter()
                 .all(|&color| self.prog.is_blank(color)),
-            Goal::Halt | Goal::Spinout => word.is_zero(),
+            Goal::Halt | Goal::Spinout => self.words.is_zero(wid),
         }
     }
 
@@ -2529,18 +2499,6 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
         self.push.insert(key, to);
         self.new_pops.push((to, DfaEdge::new(wid, ls)));
 
-        // Spinout still uses canonical-zero existential reachability.  Blank's
-        // semantic-zero property is already exact in the product DFA state.
-        if !self.goal.is_blank() && self.word_is_zero_context(wid) {
-            self.ensure_dfa_capacity(ls.max(to));
-            if !self.zero_push[ls as usize].contains(&to) {
-                self.zero_push[ls as usize].push(to);
-            }
-            if self.zero_context[ls as usize] {
-                self.mark_zero_context(to);
-            }
-        }
-
         Ok(to)
     }
 
@@ -2552,8 +2510,10 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
                 .is_some_and(|st| st.blank_all_zero);
         }
 
-        let exact =
-            self.zero_context.get(r as usize).copied().unwrap_or(false);
+        // State 1 is initial and its canonical-zero push is a self-loop
+        // (checked in with_init_dfa). By determinism, zero-only paths
+        // reach exactly this state, including the empty path.
+        let exact = r == 1;
         if exact {
             debug_assert!(self.idr.get(r as usize).is_some_and(|st| {
                 st.summary.may_be_all_zero_context(&self.words)
@@ -2694,13 +2654,14 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
 
         let raw = far_raw_word_update_lemma(
             self.prog,
-            self.words.clone_word(w),
+            self.words.get(w),
             s,
             sgn,
             self.block_step_limit,
             target_mode,
             ctx,
             self.mirrored,
+            &mut self.local,
         );
         let outcome = self.intern_raw_word_update_outcome(raw);
 
@@ -2965,10 +2926,8 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
     ) -> Result<(), StopReason> {
         self.bump()?;
         self.ensure_dfa_capacity(r);
-        #[expect(clippy::disallowed_names)]
-        let row = &mut self.pop[r as usize];
-        let pos = row.binary_search(e).unwrap_or_else(|pos| pos);
-        row.insert(pos, *e);
+        // dfa_push_id queues each (word, predecessor) only once.
+        self.pop[r as usize].insert(*e);
 
         // Preserve descending machine-state order.  High state numbers are rare
         // and copied only on the sparse fallback path.
@@ -3001,10 +2960,10 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
         self.ensure_dfa_capacity(r);
         self.r_s.insert(r, s);
 
-        self.scratch_edges.clear();
-        self.scratch_edges
-            .extend(self.pop[r as usize].iter().copied());
-        while let Some(e) = self.scratch_edges.pop() {
+        // on_h2_pop can grow the outer table, but new edges remain
+        // queued until this handler returns. Reborrow for each index.
+        for i in (0..self.pop[r as usize].as_slice().len()).rev() {
+            let e = self.pop[r as usize].as_slice()[i];
             self.on_h2_pop(&a, &e)?;
         }
 
@@ -3029,16 +2988,12 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
     }
 
     fn on_ret3(&mut self, a: H3Id, b: &H2b) {
-        self.scratch_h2.clear();
-        self.scratch_h2.extend(self.pre32.values(a).iter().copied());
-        while let Some(a0) = self.scratch_h2.pop() {
-            self.insert_ret2(a0, *b);
+        for &a0 in self.pre32.values(a).iter().rev() {
+            self.ret2.insert(a0, *b);
         }
 
-        self.scratch_h3.clear();
-        self.scratch_h3.extend(self.pre33.values(a).iter().copied());
-        while let Some(a1) = self.scratch_h3.pop() {
-            self.insert_ret3(a1, *b);
+        for &a1 in self.pre33.values(a).iter().rev() {
+            self.ret3.insert(a1, *b);
         }
 
         if self.pre3l.contains(a) {
@@ -3061,28 +3016,25 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
     }
 
     fn on_blank3(&mut self, c: H3Id) -> Result<(), StopReason> {
+        debug_assert!(self.defer_blank_targets);
         // pre3l means the context strictly left of c.w is the concrete initial
         // blank ray, so B3(c)'s remaining condition is discharged.
         if self.pre3l.contains(c) {
             return Err(StopReason::MayTarget);
         }
 
-        self.scratch_h2.clear();
-        self.scratch_h2.extend(self.pre32.values(c).iter().copied());
-        while let Some(a0) = self.scratch_h2.pop() {
+        for &a0 in self.pre32.values(c).iter().rev() {
             // Crossing a block forward turns the old H2 left context into the
             // farther-left context of the resulting H3. The condition is
             // unchanged when transported back through pre32.
-            self.insert_blank2(a0);
+            self.blank2.insert(a0);
         }
 
-        self.scratch_h3.clear();
-        self.scratch_h3.extend(self.pre33.values(c).iter().copied());
-        while let Some(c0) = self.scratch_h3.pop() {
+        for &c0 in self.pre33.values(c).iter().rev() {
             // pre33 represents an excursion that may modify c.w and return to
             // the same boundary. Only the farther-left context is unchanged,
             // exactly the condition carried by B3.
-            self.insert_blank3(c0);
+            self.blank3.insert(c0);
         }
 
         Ok(())
@@ -3110,10 +3062,8 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
     }
 
     fn on_pre32(&mut self, a: H3Id, a0: &H2) {
-        self.scratch_h2b.clear();
-        self.scratch_h2b.extend(self.ret3.values(a).iter().copied());
-        while let Some(b) = self.scratch_h2b.pop() {
-            self.insert_ret2(*a0, b);
+        for &b in self.ret3.values(a).iter().rev() {
+            self.ret2.insert(*a0, b);
         }
 
         if self.defer_blank_targets && self.blank3.contains(a) {
@@ -3122,6 +3072,10 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
     }
 
     fn on_pre33(&mut self, a: H3Id, a0: H3Id) {
+        // A self-edge only re-inserts existing returns.
+        if a == a0 {
+            return;
+        }
         self.scratch_h2b.clear();
         self.scratch_h2b.extend(self.ret3.values(a).iter().copied());
         while let Some(b) = self.scratch_h2b.pop() {
@@ -3134,10 +3088,8 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
     }
 
     fn on_pre3l(&mut self, a: H3Id) -> Result<(), StopReason> {
-        self.scratch_h2b.clear();
-        self.scratch_h2b.extend(self.ret3.values(a).iter().copied());
-        while let Some(b) = self.scratch_h2b.pop() {
-            self.insert_retl(b);
+        for &b in self.ret3.values(a).iter().rev() {
+            self.retl.insert(b);
         }
 
         if self.defer_blank_targets && self.blank3.contains(a) {
@@ -3159,7 +3111,7 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
         self.pending_h2_spinout_targets.any(|a| {
             self.pre23.values(&a).any(|&c_id| {
                 let c = self.h3s.get(c_id);
-                self.words.get(c.w()).is_zero()
+                self.words.is_zero(c.w())
                     && self.summary_may_be_all_zero_context(c.r())
             })
         })
@@ -3231,6 +3183,59 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
     }
 }
 
+/// Reuse storage across block simulations. A fingerprint only selects
+/// a chain. Every loop witness must match the complete saved word.
+#[derive(Default)]
+struct LocalTrace {
+    heads: Map<(u64, State, i16), usize>,
+    links: Vec<(usize, usize)>,
+    cells: Vec<Color>,
+}
+
+impl LocalTrace {
+    fn reset(&mut self) {
+        // Avoid clearing a huge table on every short step after an outlier.
+        if self.heads.capacity() > 4096 && self.heads.len() < 256 {
+            self.heads = Map::new();
+        } else {
+            self.heads.clear();
+        }
+        self.links.clear();
+        self.cells.clear();
+    }
+
+    fn repeated(
+        &mut self,
+        word: &Word,
+        state: State,
+        pos: i16,
+        changed: bool,
+    ) -> bool {
+        let head = self
+            .heads
+            .entry((word.fingerprint, state, pos))
+            .or_insert(usize::MAX);
+        let mut link = *head;
+        while link != usize::MAX {
+            let (offset, prev) = self.links[link];
+            if self.cells[offset..offset + word.len()] == word.cells[..]
+            {
+                return true;
+            }
+            link = prev;
+        }
+
+        // Consecutive read-only steps share the last snapshot.
+        if changed {
+            self.cells.extend_from_slice(&word.cells);
+        }
+        let offset = self.cells.len() - word.len();
+        self.links.push((offset, *head));
+        *head = self.links.len() - 1;
+        false
+    }
+}
+
 /// Exact one-block simulation shared by ordinary FAR and the conditional-Blank
 /// closure, over either the raw TM or a finite-history macro through `GetInstr`.
 ///
@@ -3239,16 +3244,17 @@ impl<P: GetInstr, S: Summary> FarDecider<'_, P, S> {
 /// `hit_blank` and continues to the same exit/local-loop boundary, so the B2/B3
 /// conditional closure can saturate its ordinary return relations as well.
 ///
-#[expect(clippy::cast_sign_loss)]
+#[expect(clippy::cast_sign_loss, clippy::too_many_arguments)]
 fn far_raw_word_update_lemma<P: GetInstr>(
     prog: &P,
-    w: Word,
+    w: &Word,
     s: State,
     sgn: i8,
     max_steps: u16,
     target_mode: BlockTargetMode,
     ctx: StepContext,
     mirrored: bool,
+    local: &mut LocalTrace,
 ) -> RawWordUpdateOutcome {
     debug_assert!(sgn == 1 || sgn == -1);
 
@@ -3265,37 +3271,33 @@ fn far_raw_word_update_lemma<P: GetInstr>(
 
     let len = i16::try_from(w.len())
         .expect("FAR block length must fit in i16");
-    let mut w1 = w;
-    let mut nonblank_count = match goal {
-        Goal::Blank => w1
-            .cells
-            .iter()
-            .filter(|&&color| !prog.is_blank(color))
-            .count(),
-        Goal::Halt | Goal::Spinout => {
-            w1.cells.iter().filter(|&&color| color != 0).count()
-        },
+    let mut w1 = w.clone();
+    let track_blank = goal.is_blank() && context_may_be_all_zero;
+    let mut nonblank_count = if track_blank {
+        w1.cells.iter().filter(|&&c| !prog.is_blank(c)).count()
+    } else {
+        0
     };
     let mut s1 = s;
     let mut pos: i16 = 0;
     let mut hit_blank = false;
 
-    let mut local_words = Map::new();
-    local_words.insert(w1.clone(), 0_u16);
-    let mut local_word_id = 0_u16;
-    let mut seen = Set::new();
+    let mut changed = false;
     let mut steps = 0_u16;
 
     loop {
-        // This is the hottest exact-simulation set key.  The local word id is
-        // bounded by max_steps <= 51_200, State is u8, and a live in-block
-        // position is 0..=255, so the full configuration fits in one u32.
-        debug_assert!((0..=i16::from(u8::MAX)).contains(&pos));
-        let seen_key = u32::from(local_word_id)
-            | (u32::from(s1) << 16)
-            | ((pos as u32) << 24);
-        if !seen.insert(seen_key) {
-            return RawWordUpdateOutcome::LocalLoop { hit_blank };
+        // Keep the initial configuration in the interner. One-step
+        // exits never touch the trace, even to clear it. The first
+        // in-block successor needs a snapshot even after a no-op write.
+        if steps != 0 {
+            if steps == 1 {
+                local.reset();
+            }
+            if (pos == 0 && s1 == s && &w1 == w)
+                || local.repeated(&w1, s1, pos, steps == 1 || changed)
+            {
+                return RawWordUpdateOutcome::LocalLoop { hit_blank };
+            }
         }
         if steps == max_steps {
             return RawWordUpdateOutcome::Incomplete;
@@ -3354,43 +3356,24 @@ fn far_raw_word_update_lemma<P: GetInstr>(
             }
         }
 
-        let input_goal_nonblank = match goal {
-            Goal::Blank => !prog.is_blank(input),
-            Goal::Halt | Goal::Spinout => input != 0,
-        };
-        let output_goal_nonblank = match goal {
-            Goal::Blank => !prog.is_blank(out_color),
-            Goal::Halt | Goal::Spinout => out_color != 0,
-        };
-        let erased_final_nonblank = goal.is_blank()
-            && input_goal_nonblank
-            && !output_goal_nonblank;
-
-        if input != out_color {
-            if input_goal_nonblank {
-                nonblank_count -= 1;
-            }
-            if output_goal_nonblank {
-                nonblank_count += 1;
+        changed = input != out_color;
+        let mut erased_final_nonblank = false;
+        if changed {
+            if track_blank {
+                let was_blank = prog.is_blank(input);
+                let now_blank = prog.is_blank(out_color);
+                if !was_blank && now_blank {
+                    nonblank_count -= 1;
+                    erased_final_nonblank = nonblank_count == 0;
+                } else if was_blank && !now_blank {
+                    nonblank_count += 1;
+                }
             }
             w1.set(pos as usize, out_color);
-
-            local_word_id = if let Some(&id) = local_words.get(&w1) {
-                id
-            } else {
-                let id = u16::try_from(local_words.len()).expect(
-                    "FAR local word table exceeded u16::MAX entries",
-                );
-                local_words.insert(w1.clone(), id);
-                id
-            };
         }
         s1 = next_state;
 
-        if erased_final_nonblank
-            && nonblank_count == 0
-            && context_may_be_all_zero
-        {
+        if erased_final_nonblank {
             if defer_blank_targets {
                 hit_blank = true;
             } else {
@@ -3436,6 +3419,7 @@ fn far_decider_for_with_summary<P: GetInstr, S: Summary>(
     }];
     let mut words = WordInterner::new();
     let blank_word = words.intern(Word::zero(params.block_len));
+    assert_eq!(blank_word, WordId(0));
     let decider = FarDecider {
         prog,
         goal: params.goal,
@@ -3446,6 +3430,7 @@ fn far_decider_for_with_summary<P: GetInstr, S: Summary>(
         summary_config,
         words,
         blank_word,
+        local: LocalTrace::default(),
         work: 0,
         step_cache: Map::new(),
         deferred_blank_step_cache: Map::new(),
@@ -3468,11 +3453,7 @@ fn far_decider_for_with_summary<P: GetInstr, S: Summary>(
         blank3: DenseH3TodoSet::new(),
         pending_h2_spinout_targets: DenseH2Set::default(),
         r_s: DfaStateRows::default(),
-        zero_context: Vec::new(),
-        zero_push: Vec::new(),
         scratch_states: Vec::new(),
-        scratch_edges: Vec::new(),
-        scratch_h2: Vec::new(),
         scratch_h2b: Vec::new(),
         scratch_h3: Vec::new(),
     };
@@ -3752,1168 +3733,7 @@ impl<const STATES: usize, const COLORS: usize> Prog<STATES, COLORS> {
 
     fn far_cant_target(&self, block: usize, goal: Goal) -> bool {
         self.far_summary_sweep(block, goal, false)
-            || self.mitm_cant_target(goal)
             || (goal.is_blank()
                 && self.far_summary_sweep(block, Goal::Blank, true))
-    }
-
-    fn mitm_cant_target(&self, goal: Goal) -> bool {
-        let colors = self.far_reached_params().colors;
-
-        // Enumerate every closed MITM-DFA skeleton once.  At each closed
-        // skeleton, enumerate its weight assignments once and test the full
-        // asymmetric finite-memory portfolio against each candidate.
-        for dfa_transitions in 2..=MITM_MAX_TRANSITIONS {
-            if self.mitm_decide_exact(
-                goal,
-                dfa_transitions,
-                MITM_MAX_WEIGHT_PAIRS,
-                colors,
-            ) {
-                return true;
-            }
-        }
-
-        false
-    }
-
-    fn mitm_decide_exact(
-        &self,
-        goal: Goal,
-        dfa_transitions: usize,
-        max_weight_pairs: usize,
-        colors: usize,
-    ) -> bool {
-        let mut left = MitmWfa::new(colors);
-        let mut right = MitmWfa::new(colors);
-        left.trans[0][0] = (0, 0);
-        right.trans[0][0] = (0, 0);
-
-        self.mitm_recurse_dfa(
-            goal,
-            &mut left,
-            &mut right,
-            2,
-            MitmSearchParams {
-                goal_transitions: dfa_transitions,
-                max_weight_pairs,
-            },
-        )
-    }
-
-    fn mitm_recurse_dfa(
-        &self,
-        goal: Goal,
-        left: &mut MitmWfa,
-        right: &mut MitmWfa,
-        current_transitions: usize,
-        params: MitmSearchParams,
-    ) -> bool {
-        match self.mitm_find_closure_break(goal, left, right) {
-            None => {
-                current_transitions == params.goal_transitions
-                    && self.mitm_recurse_weights(
-                        goal,
-                        left,
-                        right,
-                        &self.mitm_reachable_weight_slots(left, right),
-                        0,
-                        params.max_weight_pairs,
-                        &mut vec![
-                            MitmRejectCache::default();
-                            MITM_MEMORY_PROFILES.len()
-                        ],
-                    )
-            },
-            Some((MitmSide::Left, state, color)) => {
-                if current_transitions >= params.goal_transitions {
-                    return false;
-                }
-
-                if left.states < params.goal_transitions {
-                    let old = left.trans[state][color];
-                    let new_state = left.push_dead_state();
-                    left.trans[state][color] = (new_state, 0);
-                    if self.mitm_recurse_dfa(
-                        goal,
-                        left,
-                        right,
-                        current_transitions + 1,
-                        params,
-                    ) {
-                        left.trans[state][color] = old;
-                        left.pop_state();
-                        return true;
-                    }
-                    left.trans[state][color] = old;
-                    left.pop_state();
-                }
-
-                let states = left.states;
-                for to_state in 0..states {
-                    if to_state == MITM_DEAD {
-                        continue;
-                    }
-                    let old = left.trans[state][color];
-                    left.trans[state][color] = (to_state, 0);
-                    if self.mitm_recurse_dfa(
-                        goal,
-                        left,
-                        right,
-                        current_transitions + 1,
-                        params,
-                    ) {
-                        left.trans[state][color] = old;
-                        return true;
-                    }
-                    left.trans[state][color] = old;
-                }
-
-                false
-            },
-            Some((MitmSide::Right, state, color)) => {
-                if current_transitions >= params.goal_transitions {
-                    return false;
-                }
-
-                if right.states < params.goal_transitions {
-                    let old = right.trans[state][color];
-                    let new_state = right.push_dead_state();
-                    right.trans[state][color] = (new_state, 0);
-                    if self.mitm_recurse_dfa(
-                        goal,
-                        left,
-                        right,
-                        current_transitions + 1,
-                        params,
-                    ) {
-                        right.trans[state][color] = old;
-                        right.pop_state();
-                        return true;
-                    }
-                    right.trans[state][color] = old;
-                    right.pop_state();
-                }
-
-                let states = right.states;
-                for to_state in 0..states {
-                    if to_state == MITM_DEAD {
-                        continue;
-                    }
-                    let old = right.trans[state][color];
-                    right.trans[state][color] = (to_state, 0);
-                    if self.mitm_recurse_dfa(
-                        goal,
-                        left,
-                        right,
-                        current_transitions + 1,
-                        params,
-                    ) {
-                        right.trans[state][color] = old;
-                        return true;
-                    }
-                    right.trans[state][color] = old;
-                }
-
-                false
-            },
-        }
-    }
-
-    fn mitm_find_closure_break(
-        &self,
-        goal: Goal,
-        left: &MitmWfa,
-        right: &MitmWfa,
-    ) -> Option<(MitmSide, usize, usize)> {
-        let left_rev = left.rev_edges();
-        let right_rev = right.rev_edges();
-        let start = MitmConfig::start();
-        let mut seen = Set::new();
-        let mut todo = vec![start];
-        let mut nexts = Vec::new();
-        seen.insert(start);
-
-        while let Some(cur) = todo.pop() {
-            let Some(&(write, ..)) = self.get(&(cur.st, cur.co)) else {
-                continue;
-            };
-            let write = write as usize;
-
-            nexts.clear();
-            self.mitm_next_configs_into(
-                goal, cur, left, right, &left_rev, &right_rev,
-                &mut nexts,
-            );
-            #[expect(clippy::iter_with_drain)]
-            for next in nexts.drain(..) {
-                let cfg = next.config;
-                if seen.contains(&cfg) {
-                    continue;
-                }
-                if cfg.left == mitm_id(MITM_DEAD) {
-                    return Some((
-                        MitmSide::Left,
-                        mitm_idx(cur.left),
-                        write,
-                    ));
-                }
-                if cfg.right == mitm_id(MITM_DEAD) {
-                    return Some((
-                        MitmSide::Right,
-                        mitm_idx(cur.right),
-                        write,
-                    ));
-                }
-                seen.insert(cfg);
-                todo.push(cfg);
-            }
-        }
-
-        None
-    }
-
-    fn mitm_reachable_weight_slots(
-        &self,
-        left: &MitmWfa,
-        right: &MitmWfa,
-    ) -> MitmWeightSlots {
-        let left_rev = left.rev_edges();
-        let right_rev = right.rev_edges();
-        let start = MitmConfig::start();
-
-        let mut seen = Set::new();
-        let mut todo = vec![start];
-        let mut useful_left =
-            vec![vec![false; left.colors]; left.states];
-        let mut useful_right =
-            vec![vec![false; right.colors]; right.states];
-        seen.insert(start);
-
-        while let Some(cur) = todo.pop() {
-            let Some(&(write, shift, next_st)) =
-                self.get(&(cur.st, cur.co))
-            else {
-                continue;
-            };
-
-            let write = write as usize;
-            if shift {
-                useful_left[mitm_idx(cur.left)][write] = true;
-                let (new_left, _) =
-                    left.trans[mitm_idx(cur.left)][write];
-                for edge in &right_rev[mitm_idx(cur.right)] {
-                    useful_right[mitm_idx(edge.from)]
-                        [edge.symbol as usize] = true;
-                    let next = MitmConfig {
-                        st: next_st,
-                        co: edge.symbol,
-                        left: mitm_id(new_left),
-                        right: edge.from,
-                    };
-                    if next.left != mitm_id(MITM_DEAD)
-                        && next.right != mitm_id(MITM_DEAD)
-                        && seen.insert(next)
-                    {
-                        todo.push(next);
-                    }
-                }
-            } else {
-                useful_right[mitm_idx(cur.right)][write] = true;
-                let (new_right, _) =
-                    right.trans[mitm_idx(cur.right)][write];
-                for edge in &left_rev[mitm_idx(cur.left)] {
-                    useful_left[mitm_idx(edge.from)]
-                        [edge.symbol as usize] = true;
-                    let next = MitmConfig {
-                        st: next_st,
-                        co: edge.symbol,
-                        left: edge.from,
-                        right: mitm_id(new_right),
-                    };
-                    if next.left != mitm_id(MITM_DEAD)
-                        && next.right != mitm_id(MITM_DEAD)
-                        && seen.insert(next)
-                    {
-                        todo.push(next);
-                    }
-                }
-            }
-        }
-
-        let mut slots = MitmWeightSlots::default();
-        for (state, colors) in useful_left.into_iter().enumerate() {
-            for (color, useful) in colors.into_iter().enumerate() {
-                if useful
-                    && left.trans[state][color].0 != MITM_DEAD
-                    && !(state == 0 && color == 0)
-                {
-                    slots.left.push((state, color));
-                }
-            }
-        }
-        for (state, colors) in useful_right.into_iter().enumerate() {
-            for (color, useful) in colors.into_iter().enumerate() {
-                if useful
-                    && right.trans[state][color].0 != MITM_DEAD
-                    && !(state == 0 && color == 0)
-                {
-                    slots.right.push((state, color));
-                }
-            }
-        }
-        slots
-    }
-
-    #[expect(clippy::similar_names)]
-    fn mitm_recurse_weights(
-        &self,
-        goal: Goal,
-        left: &mut MitmWfa,
-        right: &mut MitmWfa,
-        weight_slots: &MitmWeightSlots,
-        current_weight_pairs: usize,
-        max_weight_pairs: usize,
-        reject_caches: &mut [MitmRejectCache],
-    ) -> bool {
-        if self.mitm_check_memory_profiles(
-            goal,
-            left,
-            right,
-            reject_caches,
-        ) {
-            return true;
-        }
-
-        if current_weight_pairs >= max_weight_pairs {
-            return false;
-        }
-
-        let weight_pairs: &[(i32, i32)] = if current_weight_pairs == 0 {
-            &[(1, -1)]
-        } else {
-            &[(1, -1), (-1, 1)]
-        };
-
-        for &(lw, rw) in weight_pairs {
-            for &(ls, lc) in &weight_slots.left {
-                let (lt, old_lw) = left.trans[ls][lc];
-                left.trans[ls][lc] = (lt, old_lw + lw);
-
-                for &(rs, rc) in &weight_slots.right {
-                    let (rt, old_rw) = right.trans[rs][rc];
-                    right.trans[rs][rc] = (rt, old_rw + rw);
-                    if self.mitm_recurse_weights(
-                        goal,
-                        left,
-                        right,
-                        weight_slots,
-                        current_weight_pairs + 1,
-                        max_weight_pairs,
-                        reject_caches,
-                    ) {
-                        right.trans[rs][rc] = (rt, old_rw);
-                        left.trans[ls][lc] = (lt, old_lw);
-                        return true;
-                    }
-                    right.trans[rs][rc] = (rt, old_rw);
-                }
-
-                left.trans[ls][lc] = (lt, old_lw);
-            }
-        }
-
-        false
-    }
-
-    fn mitm_check_memory_profiles(
-        &self,
-        goal: Goal,
-        left: &MitmWfa,
-        right: &MitmWfa,
-        reject_caches: &mut [MitmRejectCache],
-    ) -> bool {
-        debug_assert_eq!(
-            reject_caches.len(),
-            MITM_MEMORY_PROFILES.len()
-        );
-
-        // Build each one-sided expansion only once for this weight candidate.
-        // Rejection paths persist across weight candidates, separately for each
-        // memory profile, and are replayed exactly before full saturation.
-        let mut left_memory = Vec::<MitmWfa>::new();
-        let mut right_memory = Vec::<MitmWfa>::new();
-
-        for (profile_idx, &memory) in
-            MITM_MEMORY_PROFILES.iter().enumerate()
-        {
-            while left_memory.len() < memory.left {
-                let next = left_memory.last().map_or_else(
-                    || left.with_memory(),
-                    MitmWfa::with_memory,
-                );
-                left_memory.push(next);
-            }
-            while right_memory.len() < memory.right {
-                let next = right_memory.last().map_or_else(
-                    || right.with_memory(),
-                    MitmWfa::with_memory,
-                );
-                right_memory.push(next);
-            }
-
-            let try_left = if memory.left == 0 {
-                left
-            } else {
-                &left_memory[memory.left - 1]
-            };
-            let try_right = if memory.right == 0 {
-                right
-            } else {
-                &right_memory[memory.right - 1]
-            };
-
-            if self.mitm_check_weight_candidate_exact(
-                goal,
-                try_left,
-                try_right,
-                &mut reject_caches[profile_idx],
-            ) {
-                return true;
-            }
-        }
-
-        false
-    }
-
-    fn mitm_check_weight_candidate_exact(
-        &self,
-        goal: Goal,
-        left: &MitmWfa,
-        right: &MitmWfa,
-        reject_cache: &mut MitmRejectCache,
-    ) -> bool {
-        let left_special = left.derive_special();
-        let right_special = right.derive_special();
-        if !left.verify_leading_blank()
-            || !right.verify_leading_blank()
-            || !left.verify_special(&left_special)
-            || !right.verify_special(&right_special)
-        {
-            return false;
-        }
-
-        // A cached path can only reject this candidate after exact replay under
-        // this candidate's current transition weights and special-state bounds.
-        if reject_cache.paths.iter().any(|path| {
-            self.mitm_replay_reject_path(
-                goal,
-                path,
-                left,
-                right,
-                &left_special,
-                &right_special,
-            )
-        }) {
-            return false;
-        }
-
-        let left_rev = left.rev_edges();
-        let right_rev = right.rev_edges();
-        self.mitm_build_accept_set_exact(
-            goal,
-            left,
-            right,
-            &left_rev,
-            &right_rev,
-            &left_special,
-            &right_special,
-            reject_cache,
-        )
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    fn mitm_build_accept_set_exact(
-        &self,
-        goal: Goal,
-        left: &MitmWfa,
-        right: &MitmWfa,
-        left_rev: &MitmRev,
-        right_rev: &MitmRev,
-        left_special: &MitmSpecial,
-        right_special: &MitmSpecial,
-        reject_cache: &mut MitmRejectCache,
-    ) -> bool {
-        let start = MitmConfig::start();
-        let start_bounds = MitmBounds {
-            lo: Some(0),
-            hi: Some(0),
-        };
-        if !self.mitm_config_allowed(goal, &start) {
-            return false;
-        }
-
-        let mut accept = MitmAccept::new();
-        // First-discovery predecessors are only candidate rejection witnesses.
-        // A path is stored only after exact no-join/no-widen replay validates it.
-        let track_paths =
-            reject_cache.paths.len() < MITM_MAX_REJECT_PATHS;
-        let mut parents = Map::new();
-        let mut todo = vec![start];
-        let mut nexts = Vec::new();
-        accept.insert(start, start_bounds);
-
-        while let Some(cur) = todo.pop() {
-            let cur_bounds = accept[&cur];
-            nexts.clear();
-            self.mitm_next_configs_into(
-                goal, cur, left, right, left_rev, right_rev, &mut nexts,
-            );
-            nexts.sort_by_key(|next| next.config);
-
-            #[expect(clippy::iter_with_drain)]
-            for next in nexts.drain(..) {
-                let Some(next) = mitm_step_bounds(
-                    next,
-                    cur_bounds,
-                    left_special,
-                    right_special,
-                ) else {
-                    continue;
-                };
-
-                if goal.is_blank()
-                    && mitm_blank_transition_possible(&next)
-                {
-                    self.mitm_remember_reject_path(
-                        goal,
-                        cur,
-                        next.cfg,
-                        &parents,
-                        left,
-                        right,
-                        left_special,
-                        right_special,
-                        reject_cache,
-                    );
-                    return false;
-                }
-
-                if track_paths
-                    && parents.len() < MITM_MAX_REJECT_PARENTS
-                    && !accept.contains_key(&next.cfg)
-                    && (cur == start || parents.contains_key(&cur))
-                {
-                    parents.insert(next.cfg, cur);
-                }
-
-                let Some((cfg, _)) =
-                    mitm_accept_insert_or_widen(&next, &mut accept)
-                else {
-                    continue;
-                };
-
-                if !self.mitm_config_allowed(goal, &cfg) {
-                    self.mitm_remember_reject_path(
-                        goal,
-                        cur,
-                        cfg,
-                        &parents,
-                        left,
-                        right,
-                        left_special,
-                        right_special,
-                        reject_cache,
-                    );
-                    return false;
-                }
-                todo.push(cfg);
-            }
-        }
-
-        true
-    }
-
-    /// Replay one abstract path with exact singleton weight bounds. Unlike the
-    /// normal accept-set saturation this performs no joins or widening, so it is
-    /// safe to use solely as an early rejection test for another weight candidate.
-    fn mitm_replay_reject_path(
-        &self,
-        goal: Goal,
-        path: &[MitmConfig],
-        left: &MitmWfa,
-        right: &MitmWfa,
-        left_special: &MitmSpecial,
-        right_special: &MitmSpecial,
-    ) -> bool {
-        let mut cur = MitmConfig::start();
-        let mut weight = 0_i32;
-        if !self.mitm_config_allowed(goal, &cur) {
-            return true;
-        }
-
-        for &cfg in path {
-            let Some(&(write, shift, next_st)) =
-                self.get(&(cur.st, cur.co))
-            else {
-                return false;
-            };
-            if cfg.st != next_st {
-                return false;
-            }
-
-            let written = usize::from(write);
-            let scanned = usize::from(cfg.co);
-            let delta = if shift {
-                let (to, pushed) =
-                    left.trans[mitm_idx(cur.left)][written];
-                let (back, popped) =
-                    right.trans[mitm_idx(cfg.right)][scanned];
-                if mitm_id(to) != cfg.left || mitm_id(back) != cur.right
-                {
-                    return false;
-                }
-                pushed - popped
-            } else {
-                let (to, pushed) =
-                    right.trans[mitm_idx(cur.right)][written];
-                let (back, popped) =
-                    left.trans[mitm_idx(cfg.left)][scanned];
-                if mitm_id(to) != cfg.right || mitm_id(back) != cur.left
-                {
-                    return false;
-                }
-                pushed - popped
-            };
-
-            let Some(next_weight) = weight.checked_add(delta) else {
-                return false;
-            };
-            let Some(next) = mitm_step_bounds(
-                MitmNext {
-                    config: cfg,
-                    weight: delta,
-                    erased_nonzero: goal.is_blank()
-                        && cur.co != 0
-                        && write == 0,
-                },
-                MitmBounds {
-                    lo: Some(weight),
-                    hi: Some(weight),
-                },
-                left_special,
-                right_special,
-            ) else {
-                return false;
-            };
-
-            if (goal.is_blank()
-                && mitm_blank_transition_possible(&next))
-                || !self.mitm_config_allowed(goal, &cfg)
-            {
-                return true;
-            }
-            weight = next_weight;
-            cur = cfg;
-        }
-        false
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    fn mitm_remember_reject_path(
-        &self,
-        goal: Goal,
-        mut cur: MitmConfig,
-        target: MitmConfig,
-        parents: &Map<MitmConfig, MitmConfig>,
-        left: &MitmWfa,
-        right: &MitmWfa,
-        left_special: &MitmSpecial,
-        right_special: &MitmSpecial,
-        cache: &mut MitmRejectCache,
-    ) {
-        if cache.paths.len() >= MITM_MAX_REJECT_PATHS {
-            return;
-        }
-        let start = MitmConfig::start();
-        let mut path = vec![target];
-        while cur != start {
-            if path.len() >= MITM_MAX_REJECT_PATH_LEN {
-                return;
-            }
-            path.push(cur);
-            let Some(&parent) = parents.get(&cur) else {
-                return;
-            };
-            cur = parent;
-        }
-        path.reverse();
-
-        // Store only a path that independently reproduces the rejection exactly
-        // in the candidate that discovered it.
-        if !cache.paths.contains(&path)
-            && self.mitm_replay_reject_path(
-                goal,
-                &path,
-                left,
-                right,
-                left_special,
-                right_special,
-            )
-        {
-            cache.paths.push(path);
-        }
-    }
-
-    fn mitm_config_allowed(
-        &self,
-        goal: Goal,
-        cfg: &MitmConfig,
-    ) -> bool {
-        match goal {
-            Goal::Halt => self.get(&(cfg.st, cfg.co)).is_some(),
-            Goal::Blank => true,
-            Goal::Spinout => !self.mitm_spinout_config_possible(cfg),
-        }
-    }
-
-    fn mitm_spinout_config_possible(&self, cfg: &MitmConfig) -> bool {
-        if cfg.co != 0 {
-            return false;
-        }
-        let Some(&(_, shift, trans)) = self.get(&(cfg.st, 0)) else {
-            return false;
-        };
-
-        if trans != cfg.st {
-            return false;
-        }
-
-        // Spinout is only possible when the ray ahead of the moving head may be
-        // all zero.  In the MITM WFA, state 0 is the distinguished all-zero ray:
-        // it is the start side state and has the required 0/0 self-loop.
-        if shift { cfg.right == 0 } else { cfg.left == 0 }
-    }
-
-    fn mitm_next_configs_into(
-        &self,
-        goal: Goal,
-        old: MitmConfig,
-        left: &MitmWfa,
-        right: &MitmWfa,
-        left_rev: &MitmRev,
-        right_rev: &MitmRev,
-        out: &mut Vec<MitmNext>,
-    ) {
-        let Some(&(write, shift, next_st)) =
-            self.get(&(old.st, old.co))
-        else {
-            return;
-        };
-
-        let write = write as usize;
-        if shift {
-            // Move right: the written symbol joins the left half; the old right
-            // predecessor supplies the next scanned symbol.
-            let (new_left, left_weight) =
-                left.trans[mitm_idx(old.left)][write];
-            for edge in &right_rev[mitm_idx(old.right)] {
-                out.push(MitmNext {
-                    config: MitmConfig {
-                        st: next_st,
-                        co: edge.symbol,
-                        left: mitm_id(new_left),
-                        right: edge.from,
-                    },
-                    weight: left_weight - edge.weight,
-                    erased_nonzero: goal.is_blank()
-                        && old.co != 0
-                        && write == 0,
-                });
-            }
-        } else {
-            // Move left: symmetric case.
-            let (new_right, right_weight) =
-                right.trans[mitm_idx(old.right)][write];
-            for edge in &left_rev[mitm_idx(old.left)] {
-                out.push(MitmNext {
-                    config: MitmConfig {
-                        st: next_st,
-                        co: edge.symbol,
-                        left: edge.from,
-                        right: mitm_id(new_right),
-                    },
-                    weight: right_weight - edge.weight,
-                    erased_nonzero: goal.is_blank()
-                        && old.co != 0
-                        && write == 0,
-                });
-            }
-        }
-    }
-}
-
-// -----------------------------------------------------------------------------
-// MITMWFAR boolean-only decider
-// -----------------------------------------------------------------------------
-
-/**************************************/
-
-#[derive(Clone)]
-struct MitmWfa {
-    states: usize,
-    colors: usize,
-    trans: Vec<Vec<(usize, i32)>>,
-}
-
-#[derive(Clone, Copy)]
-struct MitmRevEdge {
-    from: u32,
-    symbol: Color,
-    weight: i32,
-}
-
-type MitmRev = Vec<Vec<MitmRevEdge>>;
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-struct MitmConfig {
-    st: State,
-    co: Color,
-    left: u32,
-    right: u32,
-}
-
-#[inline]
-const fn mitm_idx(state: u32) -> usize {
-    state as usize
-}
-
-#[inline]
-fn mitm_id(state: usize) -> u32 {
-    u32::try_from(state).expect("MITM state id exceeded u32::MAX")
-}
-
-impl MitmConfig {
-    const fn start() -> Self {
-        Self {
-            st: 0,
-            co: 0,
-            left: 0,
-            right: 0,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct MitmNext {
-    config: MitmConfig,
-    weight: i32,
-    erased_nonzero: bool,
-}
-
-#[derive(Clone, Copy)]
-struct MitmSearchParams {
-    goal_transitions: usize,
-    max_weight_pairs: usize,
-}
-
-#[derive(Clone, Default)]
-struct MitmRejectCache {
-    paths: Vec<Vec<MitmConfig>>,
-}
-
-#[derive(Clone, Copy)]
-struct MitmMemory {
-    left: usize,
-    right: usize,
-}
-
-impl MitmMemory {
-    const fn new(left: usize, right: usize) -> Self {
-        Self { left, right }
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct MitmBounds {
-    lo: Option<i32>,
-    hi: Option<i32>,
-}
-
-impl MitmBounds {
-    fn contains_zero(&self) -> bool {
-        self.lo.is_none_or(|lo| lo <= 0)
-            && self.hi.is_none_or(|hi| hi >= 0)
-    }
-}
-
-#[derive(Clone)]
-struct MitmSpecial {
-    nonneg: Vec<bool>,
-    nonpos: Vec<bool>,
-}
-
-#[derive(Default)]
-struct MitmWeightSlots {
-    left: Vec<(usize, usize)>,
-    right: Vec<(usize, usize)>,
-}
-
-type MitmAccept = Map<MitmConfig, MitmBounds>;
-
-#[derive(Clone, Copy)]
-enum MitmSide {
-    Left,
-    Right,
-}
-
-struct MitmNextBounds {
-    cfg: MitmConfig,
-    bounds: MitmBounds,
-    hard_lo: bool,
-    hard_hi: bool,
-    erased_nonzero: bool,
-}
-
-fn mitm_step_bounds(
-    next: MitmNext,
-    bounds: MitmBounds,
-    left_special: &MitmSpecial,
-    right_special: &MitmSpecial,
-) -> Option<MitmNextBounds> {
-    let cfg = next.config;
-    let mut lo = bounds.lo.map(|x| x + next.weight);
-    let mut hi = bounds.hi.map(|x| x + next.weight);
-
-    let hard_lo = left_special.nonneg[mitm_idx(cfg.left)]
-        && right_special.nonneg[mitm_idx(cfg.right)];
-    if hard_lo && lo.is_none_or(|x| x < 0) {
-        lo = Some(0);
-    }
-
-    let hard_hi = left_special.nonpos[mitm_idx(cfg.left)]
-        && right_special.nonpos[mitm_idx(cfg.right)];
-    if hard_hi && hi.is_none_or(|x| x > 0) {
-        hi = Some(0);
-    }
-
-    if let (Some(lo), Some(hi)) = (lo, hi)
-        && hi < lo
-    {
-        return None;
-    }
-
-    Some(MitmNextBounds {
-        cfg,
-        bounds: MitmBounds { lo, hi },
-        hard_lo,
-        hard_hi,
-        erased_nonzero: next.erased_nonzero,
-    })
-}
-
-#[expect(clippy::unwrap_in_result)]
-fn mitm_accept_insert_or_widen(
-    next: &MitmNextBounds,
-    accept: &mut MitmAccept,
-) -> Option<(MitmConfig, MitmBounds)> {
-    let Some(old) = accept.get_mut(&next.cfg) else {
-        accept.insert(next.cfg, next.bounds);
-        return Some((next.cfg, next.bounds));
-    };
-
-    let mut changed = false;
-
-    if let Some(old_lo) = old.lo
-        && (next.bounds.lo.is_none() || Some(old_lo) > next.bounds.lo)
-    {
-        changed = true;
-        if old.hi.is_none()
-            || next.bounds.lo.is_none()
-            || old.hi.unwrap() - next.bounds.lo.unwrap()
-                > MITM_MAX_FINITE_INTERVAL
-        {
-            old.lo = next.hard_lo.then_some(0);
-        } else {
-            old.lo = next.bounds.lo;
-        }
-    }
-
-    if let Some(old_hi) = old.hi
-        && (next.bounds.hi.is_none() || Some(old_hi) < next.bounds.hi)
-    {
-        changed = true;
-        if old.lo.is_none()
-            || next.bounds.hi.is_none()
-            || next.bounds.hi.unwrap() - old.lo.unwrap()
-                > MITM_MAX_FINITE_INTERVAL
-        {
-            old.hi = next.hard_hi.then_some(0);
-        } else {
-            old.hi = next.bounds.hi;
-        }
-    }
-
-    changed.then_some((next.cfg, *old))
-}
-
-fn mitm_blank_transition_possible(next: &MitmNextBounds) -> bool {
-    next.erased_nonzero
-        && next.cfg.co == 0
-        && next.cfg.left == 0
-        && next.cfg.right == 0
-        && next.bounds.contains_zero()
-}
-
-impl MitmWfa {
-    fn new(colors: usize) -> Self {
-        Self {
-            states: 2,
-            colors,
-            trans: vec![vec![(MITM_DEAD, 0); colors]; 2],
-        }
-    }
-
-    fn push_dead_state(&mut self) -> usize {
-        let new_state = self.states;
-        self.states += 1;
-        self.trans.push(vec![(MITM_DEAD, 0); self.colors]);
-        new_state
-    }
-
-    fn pop_state(&mut self) {
-        self.states -= 1;
-        self.trans.pop();
-    }
-
-    fn rev_edges(&self) -> MitmRev {
-        let mut rev = vec![Vec::new(); self.states];
-        for from in 0..self.states {
-            for symbol in 0..self.colors {
-                let (to, weight) = self.trans[from][symbol];
-                #[expect(clippy::cast_possible_truncation)]
-                rev[to].push(MitmRevEdge {
-                    from: mitm_id(from),
-                    symbol: symbol as Color,
-                    weight,
-                });
-            }
-        }
-        rev
-    }
-
-    fn verify_leading_blank(&self) -> bool {
-        self.trans[0][0] == (0, 0)
-    }
-
-    fn derive_special(&self) -> MitmSpecial {
-        let mut possible_neg = vec![false; self.states];
-        let mut possible_pos = vec![false; self.states];
-
-        #[expect(clippy::disallowed_names)]
-        for row in &self.trans {
-            for &(to, weight) in row {
-                if weight < 0 {
-                    possible_neg[to] = true;
-                }
-                if weight > 0 {
-                    possible_pos[to] = true;
-                }
-            }
-        }
-
-        self.complete_closure(&mut possible_neg);
-        self.complete_closure(&mut possible_pos);
-
-        MitmSpecial {
-            nonneg: possible_neg.into_iter().map(|x| !x).collect(),
-            nonpos: possible_pos.into_iter().map(|x| !x).collect(),
-        }
-    }
-
-    fn complete_closure(&self, states: &mut [bool]) {
-        let mut todo: Vec<usize> = states
-            .iter()
-            .enumerate()
-            .filter_map(|(state, &yes)| yes.then_some(state))
-            .collect();
-
-        while let Some(cur) = todo.pop() {
-            for &(next, _) in &self.trans[cur] {
-                if !states[next] {
-                    states[next] = true;
-                    todo.push(next);
-                }
-            }
-        }
-    }
-
-    fn verify_special(&self, special: &MitmSpecial) -> bool {
-        for from in 0..self.states {
-            for &(to, weight) in &self.trans[from] {
-                if special.nonpos[to]
-                    && (!special.nonpos[from] || weight > 0)
-                {
-                    return false;
-                }
-                if special.nonneg[to]
-                    && (!special.nonneg[from] || weight < 0)
-                {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    fn with_memory(&self) -> Self {
-        let mut new_state_numbers =
-            vec![vec![usize::MAX; self.colors]; self.states];
-        let mut next_state = 0;
-
-        #[expect(clippy::disallowed_names)]
-        for (old_state, row) in self.trans.iter().enumerate() {
-            for (old_symbol, &(to, _)) in row.iter().enumerate() {
-                if to != MITM_DEAD {
-                    new_state_numbers[old_state][old_symbol] =
-                        next_state;
-                    next_state += 1;
-                    if old_state == 0 && old_symbol == 0 {
-                        // Preserve upstream numbering quirk: state 1 remains dead.
-                        next_state += 1;
-                    }
-                }
-            }
-        }
-
-        let mut out = Self {
-            states: next_state,
-            colors: self.colors,
-            trans: vec![vec![(MITM_DEAD, 0); self.colors]; next_state],
-        };
-
-        for from_old_state in 0..self.states {
-            for from_old_symbol in 0..self.colors {
-                let from_new =
-                    new_state_numbers[from_old_state][from_old_symbol];
-                if from_new == usize::MAX {
-                    continue;
-                }
-                let to_old_state =
-                    self.trans[from_old_state][from_old_symbol].0;
-                for to_old_symbol in 0..self.colors {
-                    let (to_old_next, weight) =
-                        self.trans[to_old_state][to_old_symbol];
-                    if to_old_next != MITM_DEAD {
-                        let to_new = new_state_numbers[to_old_state]
-                            [to_old_symbol];
-                        out.trans[from_new][to_old_symbol] =
-                            (to_new, weight);
-                    }
-                }
-            }
-        }
-
-        out
     }
 }
