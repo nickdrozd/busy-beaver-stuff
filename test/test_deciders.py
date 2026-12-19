@@ -2,7 +2,7 @@ from typing import TYPE_CHECKING
 from unittest import TestCase
 
 import tm.rust_stuff as rust
-from test.instr_9 import HOLDOUTS_9
+from test.holdouts import *
 from test.prog_data import *
 
 if TYPE_CHECKING:
@@ -13,28 +13,6 @@ if TYPE_CHECKING:
 
 BKW_LIMIT = 10_000
 FAR_LIMIT = 6
-
-TRUE_POSITIVES: dict[Goal, set[str]] = {
-    'halt': NONHALTERS,
-    'blank': NONBLANKERS,
-    'spinout': NONSPINNERS,
-    'twostep': NONTWOSTEPPERS,
-    'zloop': NONZLOOPERS,
-}
-
-TRUE_NEGATIVES: dict[Goal, set[str]] = {
-    'halt': HALTERS,
-    'blank': BLANKERS,
-    'spinout': SPINNERS,
-    'twostep': TWOSTEPPERS,
-    'zloop': ZLOOPERS,
-}
-
-HOLDOUTS: dict[Goal, set[str]] = {
-    'halt': HALT_HOLDOUTS,
-    'blank': BLANK_HOLDOUTS,
-    'spinout': SPINOUT_HOLDOUTS,
-}
 
 ########################################
 

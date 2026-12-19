@@ -4213,21 +4213,18 @@ assert not SPINNERS & NONSPINNERS
 NONZLOOPERS = HALTERS | SPINNERS | (RECURS - ZLOOPERS)
 NONTWOSTEPPERS = HALTERS | SPINNERS | (RECURS - TWOSTEPPERS)
 
-########################################
+TRUE_POSITIVES: dict[Goal, set[str]] = {
+    'halt': NONHALTERS,
+    'blank': NONBLANKERS,
+    'spinout': NONSPINNERS,
+    'twostep': NONTWOSTEPPERS,
+    'zloop': NONZLOOPERS,
+}
 
-def get_holdouts(path: str) -> set[str]:
-    holdouts: set[str] = set()
-
-    with open(f'test/data/holdouts/{path}.prog') as progs:
-        holdouts.update(prog.strip() for prog in progs)
-
-    return holdouts
-
-
-HALT_HOLDOUTS = get_holdouts('8-0') | get_holdouts('5-2-0')
-BLANK_HOLDOUTS = get_holdouts('8-2')
-SPINOUT_HOLDOUTS = get_holdouts('8-1')
-
-assert not HALTERS & HALT_HOLDOUTS - MAYBE_HALTERS
-assert not BLANKERS & BLANK_HOLDOUTS
-assert not SPINNERS & SPINOUT_HOLDOUTS
+TRUE_NEGATIVES: dict[Goal, set[str]] = {
+    'halt': HALTERS,
+    'blank': BLANKERS,
+    'spinout': SPINNERS,
+    'twostep': TWOSTEPPERS,
+    'zloop': ZLOOPERS,
+}

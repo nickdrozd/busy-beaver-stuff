@@ -4,7 +4,7 @@ from math import isclose, log10
 from typing import TYPE_CHECKING
 from unittest import TestCase, expectedFailure, skip, skipUnless
 
-from test.instr_9 import HOLDOUTS_9
+from test.holdouts import HOLDOUTS_9
 from test.lin_rec import (
     LinRecSampler,
     StrictLinRecMachine,

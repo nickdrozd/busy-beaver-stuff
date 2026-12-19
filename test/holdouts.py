@@ -1,6 +1,38 @@
 from typing import Literal
 
-from test.prog_data import Goal
+from test.prog_data import (
+    BLANKERS,
+    HALTERS,
+    MAYBE_HALTERS,
+    SPINNERS,
+    Goal,
+)
+
+########################################
+
+def get_holdouts(path: str) -> set[str]:
+    holdouts: set[str] = set()
+
+    with open(f'test/data/holdouts/{path}.prog') as progs:
+        holdouts.update(prog.strip() for prog in progs)
+
+    return holdouts
+
+HALT_HOLDOUTS = get_holdouts('8-0') | get_holdouts('5-2-0')
+BLANK_HOLDOUTS = get_holdouts('8-2')
+SPINOUT_HOLDOUTS = get_holdouts('8-1')
+
+assert not HALTERS & HALT_HOLDOUTS - MAYBE_HALTERS
+assert not BLANKERS & BLANK_HOLDOUTS
+assert not SPINNERS & SPINOUT_HOLDOUTS
+
+HOLDOUTS: dict[Goal, set[str]] = {
+    'halt': HALT_HOLDOUTS,
+    'blank': BLANK_HOLDOUTS,
+    'spinout': SPINOUT_HOLDOUTS,
+}
+
+########################################
 
 type B0 = Literal[
     "0LA",
@@ -18,8 +50,6 @@ type B0 = Literal[
 ]
 
 type HoldoutInfo[data] = dict[Goal, dict[B0, data]]
-
-########################################
 
 HOLDOUTS_9_COUNTS: HoldoutInfo[int] = {
     "blank": {
@@ -6745,3 +6775,6 @@ from test.prog_data import BLANKERS, HALTERS, SPINNERS
 assert not HALTERS & HOLDOUTS_9['halt']
 assert not BLANKERS & HOLDOUTS_9['blank']
 assert not SPINNERS & HOLDOUTS_9['spinout']
+
+for cat, holdouts in HOLDOUTS.items():
+    assert not holdouts < HOLDOUTS_9[cat]  # ???
