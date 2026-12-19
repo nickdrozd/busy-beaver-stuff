@@ -556,7 +556,7 @@ class Recur(TuringTest):
             print(cat)
             for prog in progs:
                 self.assertFalse(
-                    term_or_rec(prog, 10_000_000))
+                    term_or_rec(prog, 100_000_000))
 
 ########################################
 
