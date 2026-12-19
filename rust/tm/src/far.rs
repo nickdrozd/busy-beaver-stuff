@@ -493,6 +493,7 @@ struct WordUpdateLemma {
 /// Cached result of an exact simulation within one FAR block.  `hit_blank` on
 /// a local loop is used only by the deferred-Blank closure; ordinary FAR stops
 /// at the first target and therefore never returns a target-bearing local loop.
+#[expect(variant_size_differences)]
 #[derive(Clone, Copy, Debug)]
 enum WordUpdateOutcome {
     Exit(WordUpdateLemma),
@@ -537,6 +538,7 @@ struct RawWordUpdateLemma {
     hit_blank: bool,
 }
 
+#[expect(variant_size_differences)]
 #[derive(Clone, Debug)]
 enum RawWordUpdateOutcome {
     Exit(RawWordUpdateLemma),

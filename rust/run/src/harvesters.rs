@@ -191,13 +191,15 @@ impl<const s: usize, const c: usize, const n: usize> Harvester<s, c>
             core::array::from_fn(|_| Vec::new());
         let visited = results.values().map(|harv| harv.visited).sum();
 
-        results.values().for_each(|harv| {
+        for harv in results.values() {
             progs.iter_mut().zip(harv.progs.iter()).for_each(
                 |(acc, progs)| acc.extend(progs.iter().cloned()),
             );
-        });
+        }
 
-        progs.iter_mut().for_each(|progs| progs.sort());
+        for progs in &mut progs {
+            progs.sort();
+        }
 
         (progs, visited)
     }

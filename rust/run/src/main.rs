@@ -4,7 +4,7 @@
     unused_macro_rules,
     clippy::wildcard_imports
 )]
-#![expect(clippy::used_underscore_items, clippy::needless_for_each)]
+#![expect(clippy::used_underscore_items)]
 use rayon::prelude::*;
 
 use tm::{Goal, Instr, Prog, Steps, instrs::Parse as _};
