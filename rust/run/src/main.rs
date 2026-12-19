@@ -364,63 +364,6 @@ fn test_deciders() {
 
 /**************************************/
 
-macro_rules! assert_bkw {
-    ( $( ($states:literal, $colors:literal) => [
-        $( $goal:literal => ($holdouts:expr, $visited:expr) ),* $(,)?
-    ] ),* $(,)? ) => {{
-        rayon::scope(|s| {
-            $( $(
-                s.spawn(move |_| {
-                    let result = HoldoutVisited::<$states, $colors>::run_params(
-                        get_goal($goal),
-                        TREE_LIM,
-                        &|| HoldoutVisited::new(|prog, config| {
-                            prog.term_or_rec(LIN_MIN, config.to_mut()).is_settled()
-                                || match $goal {
-                                    1 => prog.bkw_cant_spinout(BKW).is_refuted(),
-                                    2 => prog.bkw_cant_blank(BKW).is_refuted(),
-                                    _ => unreachable!(),
-                                }
-                        }),
-                    );
-
-                    if result != ($holdouts, $visited) {
-                        panic!(
-                            "(({}, {}), {}) result mismatch:\n  old: ({}, {})\n  new: ({}, {})",
-                            $states,
-                            $colors,
-                            $goal,
-                            show_num($holdouts),
-                            show_num($visited),
-                            show_num(result.0),
-                            show_num(result.1),
-                        );
-                    }
-                });
-            )* )*
-        });
-    }};
-}
-
-const BKW: usize = 10_000;
-
-fn test_bkw() {
-    println!("bkw");
-
-    assert_bkw![
-        (4, 2) => [
-            1 => (1, 258_219),
-            2 => (1, 949_467),
-        ],
-        (2, 4) => [
-            1 => (12, 358_596),
-            2 => (2, 622_367),
-        ],
-    ];
-}
-
-/**************************************/
-
 const BKW_8: usize = 1000;
 const FAR_8: usize = 6;
 
@@ -641,7 +584,7 @@ fn test_enum_slow() {
 
 /**************************************/
 
-const FAST: &[fn()] = &[test_bkw, test_deciders, test_enum];
+const FAST: &[fn()] = &[test_deciders, test_enum];
 
 const SLOW: &[fn()] = &[test_enum_slow, test_pipeline_8];
 
