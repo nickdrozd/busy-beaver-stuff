@@ -133,3 +133,6 @@ class Bkw(DeciderTest):
 class Far(DeciderTest):
     name = 'far'
     limit = FAR_LIMIT
+
+    def test_9_instr(self):
+        self.assert_unsolved(HOLDOUTS_9)

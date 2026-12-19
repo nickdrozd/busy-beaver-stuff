@@ -16,6 +16,9 @@
 //! - Returns `true` only when FAR proves that the machine cannot halt.
 //! - Returns `false` otherwise (it may halt, or FAR ran out of budgets).
 //!
+//! Each proof prints one stdout line: goal -- original program -- component and parameters.
+//! Inconclusive attempts are silent.
+//!
 //! # How the argument works
 //! `block` controls only the cumulative FAR block-length sweep:
 //! block lengths `1..=block` are tried, subject to the alphabet-size
@@ -3492,25 +3495,12 @@ fn far_decide_rwl_mod_profile<P: GetInstr>(
     far_decide_with_config::<P, RwlModSummary>(prog, params, profile)
 }
 
-/// Cheap RWL_mod profiles retained in the hot raw-summary portfolio.  These are
-/// exactly the old keep-newest-8 behavior, now expressed through BusyCoq's
-/// general `(mnc, mod_, len1, len2)` rule.
-fn far_decide_rwl_mod_default_portfolio<P: GetInstr>(
-    prog: &P,
-    params: FarRunParams,
-) -> bool {
-    FAR_RWL_DEFAULT_MODS.iter().copied().any(|modulus| {
-        far_decide_rwl_mod_profile(
-            prog,
-            params,
-            (
-                FAR_RWL_DEFAULT_MNC,
-                modulus,
-                FAR_RWL_DEFAULT_LEN1,
-                FAR_RWL_DEFAULT_LEN2,
-            ),
-        )
-    })
+fn far_rwl_label(
+    (mnc, modulus, len1, len2): (u8, u8, u8, u8),
+) -> String {
+    format!(
+        "rwl_mod mnc={mnc} modulus={modulus} len1={len1} len2={len2}"
+    )
 }
 
 fn far_decide_rngs_mod_profile<P: GetInstr>(
@@ -3521,20 +3511,11 @@ fn far_decide_rngs_mod_profile<P: GetInstr>(
     far_decide_with_config::<P, RngsModSummary>(prog, params, profile)
 }
 
-fn far_decide_rngs_mod_default<P: GetInstr>(
-    prog: &P,
-    params: FarRunParams,
-) -> bool {
-    far_decide_rngs_mod_profile(
-        prog,
-        params,
-        (
-            FAR_RNGS_DEFAULT_MNC,
-            FAR_RNGS_DEFAULT_MOD,
-            FAR_RNGS_DEFAULT_NG_N,
-            FAR_RNGS_DEFAULT_LEN_H,
-            FAR_RNGS_DEFAULT_BS_N,
-        ),
+fn far_rngs_label(
+    (mnc, modulus, ng_n, len_h, bs_n): (u8, u8, u8, u8, u8),
+) -> String {
+    format!(
+        "rngs_mod mnc={mnc} modulus={modulus} ng_n={ng_n} len_h={len_h} bs_n={bs_n}"
     )
 }
 
@@ -3552,35 +3533,112 @@ fn far_decide_upstream_cps_lru(
     )
 }
 
-/// Full raw summary portfolio. The extra CPS experiments that produced no new
-/// holdout proofs were removed; keep only ordinary CPS-LRU, signature CPS-LRU,
-/// and the full-color signature variant that did add a Halt proof.
+/// Return only the first winner. Labels are formatted only after success.
 fn far_decide_summary_portfolio<P: GetInstr>(
     prog: &P,
     params: FarRunParams,
-) -> bool {
-    far_decide_with_for::<_, Ng1Summary>(prog, params)
-        || far_decide_with_for::<
-            _,
-            NgSummary<FAR_NG_TAIL_H_SMALL, FAR_NG_POS_MOD_2>,
-        >(prog, params)
-        || far_decide_with_for::<_, CpsLruSummary>(prog, params)
-        || far_decide_with_for::<_, CpsLruSigSummary>(prog, params)
-        || far_decide_with_for::<_, CpsLruSigColorSummary>(prog, params)
-        || far_decide_rwl_mod_default_portfolio(prog, params)
-        || far_decide_with_for::<
-            _,
-            NgSummary<FAR_NG_TAIL_H_MED, FAR_NG_POS_MOD_3>,
-        >(prog, params)
-        || far_decide_with_for::<_, NgSetSummary>(prog, params)
-        || far_decide_with_for::<_, LruPairSummary>(prog, params)
-        || far_decide_with_for::<_, SetPairSummary>(prog, params)
-        || far_decide_rngs_mod_default(prog, params)
-        || far_decide_with_for::<_, RsModSummary>(prog, params)
+) -> Option<String> {
+    macro_rules! attempt {
+        ($summary:ty, $label:literal) => {
+            if far_decide_with_for::<_, $summary>(prog, params) {
+                return Some(format!($label));
+            }
+        };
+    }
+
+    attempt!(Ng1Summary, "ng1 n={FAR_NG1_N}");
+    attempt!(
+        NgSummary<FAR_NG_TAIL_H_SMALL, FAR_NG_POS_MOD_2>,
+        "ng n={FAR_NG_N} tail_h={FAR_NG_TAIL_H_SMALL} pos_mod={FAR_NG_POS_MOD_2}"
+    );
+    attempt!(
+        CpsLruSummary,
+        "cps_lru len_h={FAR_CPS_LRU_LEN_H} no_lru={FAR_CPS_LRU_LEN_H_NO_LRU}"
+    );
+    attempt!(
+        CpsLruSigSummary,
+        "cps_lru_sig len_h={FAR_CPS_LRU_LEN_H} no_lru={FAR_CPS_LRU_LEN_H_NO_LRU} sig={FAR_CPS_SIG_REFINEMENTS:?}"
+    );
+    attempt!(
+        CpsLruSigColorSummary,
+        "cps_lru_sig_color len_h={FAR_CPS_LRU_LEN_H} no_lru={FAR_CPS_LRU_LEN_H_NO_LRU} sig={FAR_CPS_SIG_REFINEMENTS:?}"
+    );
+    for &modulus in FAR_RWL_DEFAULT_MODS {
+        let profile = (
+            FAR_RWL_DEFAULT_MNC,
+            modulus,
+            FAR_RWL_DEFAULT_LEN1,
+            FAR_RWL_DEFAULT_LEN2,
+        );
+        if far_decide_rwl_mod_profile(prog, params, profile) {
+            return Some(far_rwl_label(profile));
+        }
+    }
+    attempt!(
+        NgSummary<FAR_NG_TAIL_H_MED, FAR_NG_POS_MOD_3>,
+        "ng n={FAR_NG_N} tail_h={FAR_NG_TAIL_H_MED} pos_mod={FAR_NG_POS_MOD_3}"
+    );
+    attempt!(
+        NgSetSummary,
+        "ng_set n={FAR_NGSET_NG_N} len_h={FAR_NGSET_LEN_H}"
+    );
+    attempt!(
+        LruPairSummary,
+        "lru_pair len_h={FAR_LRU_PAIR_LEN_H} no_lru={FAR_LRU_PAIR_LEN_H_NO_LRU} tail={FAR_LRU_PAIR_LEN_H_TAIL}"
+    );
+    attempt!(
+        SetPairSummary,
+        "set_pair len_h={FAR_SET_PAIR_LEN_H} no_lru={FAR_SET_PAIR_LEN_H_NO_LRU} tail={FAR_SET_PAIR_LEN_H_TAIL}"
+    );
+    let profile = (
+        FAR_RNGS_DEFAULT_MNC,
+        FAR_RNGS_DEFAULT_MOD,
+        FAR_RNGS_DEFAULT_NG_N,
+        FAR_RNGS_DEFAULT_LEN_H,
+        FAR_RNGS_DEFAULT_BS_N,
+    );
+    if far_decide_rngs_mod_profile(prog, params, profile) {
+        return Some(far_rngs_label(profile));
+    }
+    attempt!(
+        RsModSummary,
+        "rs_mod ng_n={FAR_RS_NG_N} len_h={FAR_RS_LEN_H} mnc={FAR_RS_MNC} strict={FAR_RS_STRICT}"
+    );
+    None
+}
+
+const fn far_goal_name(goal: Goal) -> &'static str {
+    match goal {
+        Goal::Halt => "halt",
+        Goal::Blank => "blank",
+        Goal::Spinout => "spinout",
+    }
 }
 
 #[expect(clippy::multiple_inherent_impl)]
 impl<const STATES: usize, const COLORS: usize> Prog<STATES, COLORS> {
+    #[cold]
+    fn far_log_summary(
+        &self,
+        p: FarRunParams,
+        tape: &str,
+        label: &str,
+    ) {
+        let mode = if p.defer_blank_targets {
+            "deferred"
+        } else {
+            "immediate"
+        };
+        println!(
+            "{} -- {self} -- summary {label} tape={tape} block={} mirrored={} mode={mode} max_work={} step_limit={}",
+            far_goal_name(p.goal),
+            p.block_len,
+            p.mirrored,
+            p.max_work,
+            p.block_step_limit,
+        );
+    }
+
     fn far_reached_params(&self) -> ReachedParams {
         let (_, max_color) = self.max_reached();
         ReachedParams {
@@ -3639,7 +3697,10 @@ impl<const STATES: usize, const COLORS: usize> Prog<STATES, COLORS> {
                     mirrored,
                     ..params_base
                 };
-                if far_decide_summary_portfolio(self, params) {
+                if let Some(label) =
+                    far_decide_summary_portfolio(self, params)
+                {
+                    self.far_log_summary(params, "raw", &label);
                     return true;
                 }
             }
@@ -3674,6 +3735,13 @@ impl<const STATES: usize, const COLORS: usize> Prog<STATES, COLORS> {
                             if far_decide_upstream_cps_lru(
                                 self, params, profile, lru_n,
                             ) {
+                                let (len1, len2, len3) = profile;
+                                let label = format!(
+                                    "upstream_cps_lru len1={len1} len2={len2} len3={len3} lru_n={lru_n}"
+                                );
+                                self.far_log_summary(
+                                    params, "raw", &label,
+                                );
                                 return true;
                             }
                         }
@@ -3691,6 +3759,11 @@ impl<const STATES: usize, const COLORS: usize> Prog<STATES, COLORS> {
                         if far_decide_rwl_mod_profile(
                             self, params, profile,
                         ) {
+                            self.far_log_summary(
+                                params,
+                                "raw",
+                                &far_rwl_label(profile),
+                            );
                             return true;
                         }
                     }
@@ -3707,6 +3780,11 @@ impl<const STATES: usize, const COLORS: usize> Prog<STATES, COLORS> {
                         if far_decide_rngs_mod_profile(
                             self, params, profile,
                         ) {
+                            self.far_log_summary(
+                                params,
+                                "raw",
+                                &far_rngs_label(profile),
+                            );
                             return true;
                         }
                     }
@@ -3721,7 +3799,10 @@ impl<const STATES: usize, const COLORS: usize> Prog<STATES, COLORS> {
                         mirrored,
                         ..params_base
                     };
-                    if far_decide_summary_portfolio(&history, params) {
+                    if let Some(label) =
+                        far_decide_summary_portfolio(&history, params)
+                    {
+                        self.far_log_summary(params, "history", &label);
                         return true;
                     }
                 }
