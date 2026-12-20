@@ -45,7 +45,7 @@ impl<const s: usize, const c: usize> Prog<s, c> {
         let (slots, seed) =
             Self::halt_slots_side_excursion(slots, &instrs);
 
-        cant_reach(
+        let result = cant_reach(
             self,
             steps,
             slots,
@@ -54,7 +54,8 @@ impl<const s: usize, const c: usize> Prog<s, c> {
             false,
             Some(&instrs),
             seed,
-        )
+        );
+        VisitSweep::finish(&instrs, result, false)
     }
 
     pub fn bkw_cant_blank(&self, steps: Steps) -> BackwardResult {
@@ -79,13 +80,13 @@ impl<const s: usize, const c: usize> Prog<s, c> {
         {
             return Refuted(0);
         }
-        result
+        VisitSweep::finish(&instrs, result, true)
     }
 
     pub fn bkw_cant_spinout(&self, steps: Steps) -> BackwardResult {
         let instrs = BkwInstrs::new(self);
         let (slots, seed) = self.spinout_shifts_side_clean(&instrs);
-        cant_reach(
+        let result = cant_reach(
             self,
             steps,
             slots,
@@ -94,7 +95,8 @@ impl<const s: usize, const c: usize> Prog<s, c> {
             false,
             Some(&instrs),
             seed,
-        )
+        );
+        VisitSweep::finish(&instrs, result, false)
     }
 
     pub fn bkw_cant_zloop(&self, steps: Steps) -> BackwardResult {
@@ -3386,11 +3388,40 @@ impl JointSidePrefix {
                     ..
                 },
             ) => {
-                a_far[LEFT_SIDE] | b_far[LEFT_SIDE] == a_far[LEFT_SIDE]
-                    && a_far[RIGHT_SIDE] | b_far[RIGHT_SIDE]
-                        == a_far[RIGHT_SIDE]
-                    && a_l.subsumes(b_l)
-                    && a_r.subsumes(b_r)
+                // When a bare DirtyUnknown absorbs a specific shape,
+                // its far mask must cover even the retained colors of
+                // that shape. They need not occur in b_far.
+                let covers =
+                    |side: usize,
+                     broad: SidePrefix,
+                     narrow: SidePrefix| {
+                        if !broad.subsumes(narrow) {
+                            return false;
+                        }
+                        let mut needed = b_far[side];
+                        if broad != narrow {
+                            for run in
+                                &narrow.runs[..usize::from(narrow.len)]
+                            {
+                                needed |=
+                                    side_prefix_color_bit(run.color);
+                            }
+                            if let SidePrefixSpill::Run {
+                                color, ..
+                            } = narrow.spill
+                            {
+                                needed |= side_prefix_color_bit(color);
+                            }
+                            if let Some(color) =
+                                narrow.fourth_run_color()
+                            {
+                                needed |= side_prefix_color_bit(color);
+                            }
+                        }
+                        needed & !a_far[side] == 0
+                    };
+                covers(LEFT_SIDE, a_l, b_l)
+                    && covers(RIGHT_SIDE, a_r, b_r)
             },
         }
     }
@@ -5293,6 +5324,546 @@ struct RunCrossings {
     cell_bits: usize,
 }
 
+// A sweep runs from one newly visited cell to the next. Induct on
+// complete cycles of sweeps, allowing both the tape and the number
+// of visits to individual cells to grow.
+//
+// A visit determines the write and outgoing crossing. Inside a cell,
+// consecutive visits agree on the stored color and the next arrival
+// is from the side just exited. Inserting a word into a valid history
+// with unchanged endpoints inserts a loop in these local constraints.
+// Consequently the word can be repeated any number of times.
+//
+// Project each history onto either edge, emitting the arrival and/or
+// departure on that edge. Projection preserves a single insertion.
+// Adjacent projections agree at parameters 0 and 1, hence always,
+// by the insertion identity in SegmentFamily. Inside a nonconstant
+// strip the first three columns give the two agreeing neighbor pairs.
+// At its growing end, a whole group of copies is one insertion.
+//
+// The matching histories describe an actual execution. Follow each
+// crossing to the next visit in the neighboring cell. Edge order and
+// the local constraints force that visit. No visits can remain after
+// exit, since the last departure of the nearest unfinished cell would
+// point toward the exit across an already exhausted edge.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct VisitColumn {
+    start: usize,
+    end: usize,
+    visits: Vec<usize>,
+}
+
+impl VisitColumn {
+    // A column is indexed by the number of blocks on either side
+    // within a growing strip. The sample at cycle k contains i+j=k.
+    // A fixed column uses i=k, j=0. Run lengths of aligned visit
+    // words must be base + i*left + j*right with nonnegative slopes.
+    // Every growing word already occurs in the base. Seeing it twice
+    // verifies the join between copies, so it is a local loop.
+    //
+    // Why finitely many samples suffice for matching crossing lists:
+    // encode a word as the polynomial sum of token[t]*X^t, using
+    // nonzero tokens. For r variable powers in one parameter k the
+    // polynomial is a sum of at most r+1 terms A(X)*(X^d)^k over
+    // rational functions. The d's are cumulative length slopes, by
+    // the geometric sum formula. Equal lengths at k=0,1 give common
+    // initial and final slopes. Thus two words with at most r powers
+    // agree identically if they agree at 2r successive k (invert the
+    // Vandermonde matrix for distinct d). Constant words are trivial.
+    //
+    // Projecting onto either boundary preserves the power bound.
+    // With two growing runs per column we need a 4 by 4 grid, applying
+    // the argument along each axis. Eight cycles contain that grid
+    // even for a seam between copies, where k=i+j+1. Five cycles
+    // allow one growing run and a 2 by 2 grid. Across sweeps the tape
+    // words have at most three or two growing strips respectively.
+    // Even at wraparound we have seven or four paired samples.
+    #[expect(clippy::excessive_nesting)]
+    fn affine<'a>(
+        at: impl Fn(usize, usize) -> &'a Self,
+        strip: bool,
+        limit: usize,
+    ) -> bool {
+        let base = at(0, 0);
+        let left = at(1, 0);
+        let right = if strip { at(0, 1) } else { base };
+        let n = base.visits.len();
+        let Some(dx) = left.visits.len().checked_sub(n) else {
+            return false;
+        };
+        let Some(dy) = right.visits.len().checked_sub(n) else {
+            return false;
+        };
+        let last = |k| if strip { k } else { 0 };
+        for k in 1..limit {
+            for j in 0..=last(k) {
+                let col = at(k - j, j);
+                if col.start != base.start
+                    || col.end != base.end
+                    || col.visits.len() != n + (k - j) * dx + j * dy
+                {
+                    return false;
+                }
+                if dx + dy == 0 && col != base {
+                    return false;
+                }
+            }
+        }
+        if dx + dy == 0 {
+            return true;
+        }
+        for width in 1..=6.min(n) {
+            if !dx.is_multiple_of(width) || !dy.is_multiple_of(width) {
+                continue;
+            }
+            'align: for shift in 0..width.min(n - width + 1) {
+                let split = |col: &'a Self| {
+                    let (prefix, rest) = col.visits.split_at(shift);
+                    let chunks = rest.chunks_exact(width);
+                    let end = chunks.remainder();
+                    let mut runs: Vec<(&[usize], usize)> = Vec::new();
+                    for part in chunks {
+                        if let Some((word, count)) = runs.last_mut()
+                            && *word == part
+                        {
+                            *count += 1;
+                        } else {
+                            runs.push((part, 1));
+                        }
+                    }
+                    (prefix, runs, end)
+                };
+                let (pre, runs, end) = split(base);
+                let mut slopes = vec![[0, 0]; runs.len()];
+                for (axis, col) in [left, right].into_iter().enumerate()
+                {
+                    let (prefix, parts, suffix) = split(col);
+                    if prefix != pre
+                        || suffix != end
+                        || runs.len() != parts.len()
+                    {
+                        continue 'align;
+                    }
+                    for (i, (word, count)) in
+                        parts.into_iter().enumerate()
+                    {
+                        if word != runs[i].0 || count < runs[i].1 {
+                            continue 'align;
+                        }
+                        slopes[i][axis] = count - runs[i].1;
+                    }
+                }
+                let powers = if limit == 8 { 2 } else { 1 };
+                if slopes.iter().filter(|s| **s != [0, 0]).count()
+                    > powers
+                {
+                    continue;
+                }
+                for k in 2..limit {
+                    for j in 0..=last(k) {
+                        let (prefix, parts, suffix) =
+                            split(at(k - j, j));
+                        if prefix != pre
+                            || suffix != end
+                            || runs.len() != parts.len()
+                        {
+                            continue 'align;
+                        }
+                        for (i, (word, count)) in
+                            parts.into_iter().enumerate()
+                        {
+                            if word != runs[i].0
+                                || count
+                                    != runs[i].1
+                                        + slopes[i][0] * (k - j)
+                                        + slopes[i][1] * j
+                            {
+                                continue 'align;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    fn extends(&self, next: &Self) -> bool {
+        self.visits.is_empty() == next.visits.is_empty()
+            && self.start == next.start
+            && self.end == next.end
+            && (self.visits == next.visits
+                || SegmentFamily::insertion(&self.visits, &next.visits)
+                    .is_some())
+    }
+
+    // A growing strip starts with two adjacent cells and gains a
+    // fixed number per cycle. All cells keep the same input and output
+    // colors. Either the visit histories are identical across the strip
+    // or cell i has i copies of the same inserted visit word.
+    #[expect(clippy::missing_asserts_for_indexing)]
+    fn ramp(short: &[Self], long: &[Self], reverse: bool) -> bool {
+        if short[0] == short[1] {
+            return !reverse
+                && short[0].extends(&long[0])
+                && long.iter().all(|col| col == &long[0]);
+        }
+        let at = |i: usize| {
+            &long[if reverse { long.len() - 1 - i } else { i }]
+        };
+        let first = at(0);
+        let second = at(1);
+        if first != &short[usize::from(reverse)]
+            || second != &short[usize::from(!reverse)]
+            || first.start != second.start
+            || first.end != second.end
+            || first.visits.is_empty()
+        {
+            return false;
+        }
+
+        let a = &first.visits;
+        let b = &second.visits;
+        let Some(pos) = SegmentFamily::insertion(a, b) else {
+            return false;
+        };
+        let delta = b.len() - a.len();
+        (2..long.len()).all(|i| {
+            let col = at(i);
+            let v = &col.visits;
+            col.start == first.start
+                && col.end == first.end
+                && v.len() == a.len() + i * delta
+                && v.starts_with(&a[..pos])
+                && v.ends_with(&a[pos..])
+                && v[pos..pos + i * delta]
+                    .chunks_exact(delta)
+                    .all(|piece| piece == &b[pos..pos + delta])
+        })
+    }
+}
+
+struct VisitSweep {
+    state: usize,
+    right: bool,
+    cols: Vec<VisitColumn>,
+    duration: i32,
+    marks: usize,
+}
+
+impl VisitSweep {
+    // At column i and growth j keep the fewest strips used. A strip
+    // of width w is one block at cycle zero, k+1 blocks at cycle k.
+    // Keep the head and both endpoints outside every strip.
+    fn fits(samples: &[&Self], growth: usize) -> bool {
+        let limit = samples.len();
+        let len = samples[0].cols.len();
+        let max_strips = (limit - 1) / 2;
+        let mut reached = vec![[4_usize; 17]; len + 1];
+        reached[0][0] = 0;
+        for i in 0..len {
+            for j in 0..=growth {
+                let used = reached[i][j];
+                if used > max_strips {
+                    continue;
+                }
+                if VisitColumn::affine(
+                    |k, _| &samples[k].cols[i + k * j],
+                    false,
+                    limit,
+                ) {
+                    reached[i + 1][j] = used.min(reached[i + 1][j]);
+                }
+                if i == 0 || used == max_strips {
+                    continue;
+                }
+                for width in 1..=(growth - j).min(len - i - 1) {
+                    if reached[i + width][j + width] <= used + 1 {
+                        continue;
+                    }
+                    if (0..width).all(|offset| {
+                        VisitColumn::affine(
+                            |a, b| {
+                                &samples[a + b].cols[i
+                                    + (a + b) * j
+                                    + b * width
+                                    + offset]
+                            },
+                            true,
+                            limit,
+                        )
+                    }) {
+                        reached[i + width][j + width] = used + 1;
+                    }
+                }
+            }
+        }
+        reached[len][growth] <= max_strips
+    }
+
+    fn affine_cycle(
+        history: &[Self],
+        period: usize,
+        limit: usize,
+    ) -> bool {
+        let offset = history.len() - limit * period;
+        let entry = &history[offset - 1];
+        let phases = &history[offset..];
+        let key = |s: &Self| (s.state, s.right);
+        if key(entry) != key(&phases[period - 1])
+            || !phases
+                .iter()
+                .zip(&phases[period..])
+                .all(|(a, b)| key(a) == key(b))
+        {
+            return false;
+        }
+        if !phases[..period].iter().any(|s| {
+            s.right != entry.right
+                || s.cols.iter().any(|c| c.visits.len() > 1)
+        }) {
+            return false;
+        }
+        // Fast rejection only. Each strip contributes at most a
+        // quadratic number of visits and an affine number of marks.
+        for index in 0..period {
+            let phase = |k: usize| &phases[index + k * period];
+            for k in 3..limit {
+                if phase(k).duration - phase(k - 3).duration
+                    != 3 * (phase(k - 1).duration
+                        - phase(k - 2).duration)
+                    || phase(k).marks + phase(k - 2).marks
+                        != 2 * phase(k - 1).marks
+                {
+                    return false;
+                }
+            }
+        }
+        (0..period).all(|index| {
+            let samples: Vec<_> =
+                phases[index..].iter().step_by(period).collect();
+            Self::fits(&samples, period)
+        })
+    }
+
+    fn finish<const S: usize, const C: usize>(
+        instrs: &BkwInstrs<S, C>,
+        result: BackwardResult,
+        blank: bool,
+    ) -> BackwardResult {
+        if matches!(result, StepLimit | CountLimit | DepthLimit)
+            && Self::closes(instrs, blank).is_some()
+        {
+            Refuted(0)
+        } else {
+            result
+        }
+    }
+
+    // Bit j at i means the first i cells match i+j cells one cycle
+    // later. A strip stays interior so neither endpoint is duplicated.
+    fn lifts(&self, next: &Self) -> bool {
+        if self.state != next.state || self.right != next.right {
+            return false;
+        }
+        let short = &self.cols;
+        let long = &next.cols;
+        let growth = long.len() - short.len();
+        let mut reached = vec![0; short.len() + 1];
+        reached[0] = 1;
+        for i in 0..short.len() {
+            for j in set_bits(reached[i]) {
+                if short[i].extends(&long[i + j]) {
+                    reached[i + 1] |= 1 << j;
+                }
+                if i == 0
+                    || i + 2 >= short.len()
+                    || short[i].start != short[i + 1].start
+                    || short[i].end != short[i + 1].end
+                {
+                    continue;
+                }
+                for k in j + 1..=growth {
+                    let pair = &short[i..i + 2];
+                    let strip = &long[i + j..i + 2 + k];
+                    if VisitColumn::ramp(pair, strip, false)
+                        || VisitColumn::ramp(pair, strip, true)
+                    {
+                        reached[i + 2] |= 1 << k;
+                    }
+                }
+            }
+        }
+        reached[short.len()] & (1 << growth) != 0
+    }
+
+    // Each phase has fixed run colors and affine run lengths. Compare
+    // the last phase against the next cycle's first phase before adding
+    // the same fresh blank at the same end. Three samples check both
+    // the constant and the slope of the shifted sequence.
+    fn linear(
+        a: &[VisitColumn],
+        b: &[VisitColumn],
+        c: &[VisitColumn],
+    ) -> bool {
+        let mut first = a.iter().map(|col| col.end).peekable();
+        let mut second = b.iter().map(|col| col.end).peekable();
+        let mut third = c.iter().map(|col| col.end).peekable();
+        while let Some(color) = first.next() {
+            if second.next() != Some(color)
+                || third.next() != Some(color)
+            {
+                return false;
+            }
+            let mut base = 0;
+            let mut next = 0;
+            let mut last = 0;
+            while first.next_if_eq(&color).is_some() {
+                base += 1;
+            }
+            while second.next_if_eq(&color).is_some() {
+                next += 1;
+            }
+            while third.next_if_eq(&color).is_some() {
+                last += 1;
+            }
+            if base + last != 2 * next || base > next {
+                return false;
+            }
+        }
+        second.next().is_none() && third.next().is_none()
+    }
+
+    fn cycle(history: &[Self], period: usize) -> bool {
+        let n = history.len();
+        let off = n - 2 * period;
+        let first = &history[off - 1];
+        let second = &history[off + period - 1];
+        let third = &history[n - 1];
+        let key = |s: &Self| (s.state, s.right);
+        if key(first) != key(second)
+            || key(first) != key(third)
+            || !Self::linear(&first.cols, &second.cols, &third.cols)
+        {
+            return false;
+        }
+        let (before, after) = history[off..].split_at(period);
+        // A reversal must recur. Each phase retains its exit direction
+        // and no column loses visits. This also excludes spinout.
+        before.iter().any(|s| {
+            s.right != first.right
+                || s.cols.iter().any(|c| c.visits.len() > 1)
+        }) && before.iter().zip(after).rev().all(|(a, b)| a.lifts(b))
+    }
+
+    // Each crossing carries the ink bit of the side left behind,
+    // including the newly written cell. The other side is unchanged
+    // until the head returns. At first arrival it is fixed by the
+    // initial tape. Tagging both the visits and initial cells keeps
+    // these constraints local even across inserted copies.
+    fn ink_bits(ink: [usize; 2]) -> usize {
+        2 * usize::from(ink[1] != 0) + usize::from(ink[0] != 0)
+    }
+
+    fn closes<const S: usize, const C: usize>(
+        instrs: &BkwInstrs<S, C>,
+        blank: bool,
+    ) -> Option<()> {
+        let mut cols = vec![VisitColumn::default()];
+        let mut state = 0;
+        let mut right = true;
+        let mut pos = 0;
+        let mut first_visit = true;
+        let mut history: Vec<Self> = Vec::new();
+        let mut ink = [0; 2];
+        let mut last = 0;
+        for time in 1..=0x10000 {
+            let cell = &mut cols[pos];
+            let scan = cell.end;
+            // Mark the unique initial arrival separately. Other visits
+            // record state, read color and direction of arrival.
+            let flags = if blank { Self::ink_bits(ink) } else { 0 };
+            cell.visits.push(
+                flags
+                    + 4 * ((state * C + scan) * 3
+                        + if first_visit {
+                            2
+                        } else {
+                            usize::from(right)
+                        }),
+            );
+            first_visit = false;
+            let (print, shift, target) = instrs.get(state, scan)?;
+            if blank && ink == [0, 0] && print == 0 {
+                return None;
+            }
+            ink[usize::from(!shift)] += usize::from(print != 0);
+            cell.end = print;
+            state = target;
+            right = shift;
+            pos = if right { pos + 1 } else { pos.wrapping_sub(1) };
+            if pos < cols.len() {
+                ink[usize::from(right)] -=
+                    usize::from(cols[pos].end != 0);
+                continue;
+            }
+            first_visit = true;
+            let mut next: Vec<_> = cols
+                .iter()
+                .map(|c| VisitColumn {
+                    start: c.end,
+                    end: c.end,
+                    visits: vec![],
+                })
+                .collect();
+            history.push(Self {
+                state,
+                right,
+                cols,
+                duration: time - last,
+                marks: ink[0] + ink[1],
+            });
+            last = time;
+            let n = history.len();
+            if n <= 72
+                && (1..=((n - 1) / 2).min(16))
+                    .any(|p| Self::cycle(&history, p))
+            {
+                return Some(());
+            }
+            for limit in [5, 8] {
+                if (1..=((n - 1) / limit).min(16))
+                    .any(|p| Self::affine_cycle(&history, p, limit))
+                {
+                    return Some(());
+                }
+            }
+            if n >= 144 {
+                return None;
+            }
+            if right {
+                pos = next.len();
+                next.push(VisitColumn::default());
+            } else {
+                pos = 0;
+                next.insert(0, VisitColumn::default());
+            }
+            if blank {
+                let mut counts = [0, ink[0] + ink[1]];
+                for col in &mut next {
+                    let dirty = usize::from(col.start != 0);
+                    counts[1] -= dirty;
+                    col.start = col.start * 4 + Self::ink_bits(counts);
+                    counts[0] += dirty;
+                }
+            }
+            cols = next;
+        }
+        None
+    }
+}
+
 // A segment is entered from an endpoint and executed until its first
 // exit. On exit the direction records which end was crossed.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -5471,18 +6042,21 @@ impl<const S: usize, const C: usize> SegmentProof<'_, S, C> {
         Some(tape)
     }
 
-    // Concrete exits propose a rule. Every proposed rule, even one used
-    // speculatively, must pass the symbolic successor check below.
+    // Concrete exits propose a rule. Its index is stable for this width
+    // and doubles as the bit position in a path's dependency set.
     fn propose(
         &mut self,
         input: SegmentFamily,
-    ) -> Option<SegmentFamily> {
-        if let Some((_, output)) =
-            self.rules.iter().find(|(key, _)| *key == input)
+    ) -> Option<(usize, SegmentFamily)> {
+        if let Some((index, (_, output))) = self
+            .rules
+            .iter()
+            .enumerate()
+            .find(|(_, (key, _))| *key == input)
         {
-            return Some(output.clone());
+            return Some((index, output.clone()));
         }
-        if self.rules.len() >= 64 {
+        if self.rules.len() >= u64::BITS as usize {
             return None;
         }
         SegmentFamily::insertion(&input.base.cells, &input.longer)?;
@@ -5504,26 +6078,27 @@ impl<const S: usize, const C: usize> SegmentProof<'_, S, C> {
             outside: input.outside,
         };
         self.rules.push((input, output.clone()));
-        Some(output)
+        Some((self.rules.len() - 1, output))
     }
 
     // Prove input(k+1) -> output(k+1) using only rules at k. The head
     // positions delimit the repeated word in the two representative words.
+    // Return just the lower-parameter rules used by a successful path.
     #[expect(clippy::many_single_char_names)]
-    fn verify(&mut self, index: usize) -> Option<()> {
+    fn verify(&mut self, index: usize) -> Option<u64> {
         let input = self.rules[index].0.successor()?;
         let expected = self.rules[index].1.successor()?;
         let period = input.longer.len() - input.base.cells.len();
         let p = input.base.entry();
         let q = if input.base.right { 0 } else { p + period };
-        let mut todo = vec![(input, p, q)];
+        let mut todo = vec![(input, p, q, 0_u64)];
         let mut seen = Set::new();
-        while let Some((tape, p, q)) = todo.pop() {
+        while let Some((tape, p, q, used)) = todo.pop() {
             self.fuel = self.fuel.checked_sub(1)?;
             let n = tape.base.cells.len();
             if p >= n {
                 if q >= n + period && tape == expected {
-                    return Some(());
+                    return Some(used);
                 }
                 continue;
             }
@@ -5553,6 +6128,7 @@ impl<const S: usize, const C: usize> SegmentProof<'_, S, C> {
                     next,
                     p.wrapping_add(delta),
                     q.wrapping_add(delta),
+                    used,
                 ));
             }
             // Enter a smaller-parameter segment from either end. The
@@ -5563,7 +6139,14 @@ impl<const S: usize, const C: usize> SegmentProof<'_, S, C> {
             if !right && q != p + period {
                 continue;
             }
-            for width in 1..=self.max_width.min(n) {
+            // Wide searches can exhaust the 64 rule slots on unused
+            // decompositions. Try the longest usable
+            // subsegment there and keep the literal step as a fallback.
+            let greedy = self.max_width > 4;
+            let limit = self.max_width.min(n);
+            for length in 1..=limit {
+                let width =
+                    if greedy { limit + 1 - length } else { length };
                 let start = if right {
                     p
                 } else {
@@ -5578,7 +6161,7 @@ impl<const S: usize, const C: usize> SegmentProof<'_, S, C> {
                 {
                     continue;
                 }
-                let Some(out) = self.propose(SegmentFamily {
+                let Some((id, out)) = self.propose(SegmentFamily {
                     base: Segment {
                         state: tape.base.state,
                         right,
@@ -5602,7 +6185,10 @@ impl<const S: usize, const C: usize> SegmentProof<'_, S, C> {
                 } else {
                     (back, back)
                 };
-                todo.push((next, a, b));
+                todo.push((next, a, b, used | (1 << id)));
+                if greedy {
+                    break;
+                }
             }
         }
         None
@@ -5660,18 +6246,25 @@ impl<const S: usize, const C: usize> SegmentProof<'_, S, C> {
                 if self.seed(&start, sample).is_none() {
                     continue;
                 }
-                // Each successful verification can append dependencies.
-                // All of them must close under the same induction.
-                for width in 2..=4 {
+                // Seed every phase, then check the transitive dependencies
+                // of the selected paths. A discarded branch can propose
+                // a false rule without invalidating an independent proof.
+                // Cycles are safe because each call decreases k.
+                for width in [2, 3, 4, 8] {
                     self.max_width = width;
                     self.rules.truncate(period);
-                    let mut index = 0;
-                    while index < self.rules.len()
-                        && self.verify(index).is_some()
-                    {
-                        index += 1;
+                    // The 32-exit sample gives at most 16 seed rules.
+                    let mut pending = (1_u64 << period) - 1;
+                    let mut checked = 0_u64;
+                    while pending != 0 {
+                        let index = pending.trailing_zeros() as usize;
+                        let Some(used) = self.verify(index) else {
+                            break;
+                        };
+                        checked |= 1 << index;
+                        pending = (pending | used) & !checked;
                     }
-                    if index == self.rules.len() {
+                    if pending == 0 {
                         return Some(());
                     }
                     if self.fuel == 0 {

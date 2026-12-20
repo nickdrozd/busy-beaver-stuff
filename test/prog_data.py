@@ -4056,9 +4056,9 @@ FALSE_NEGATIVE_COUNTS: dict[Decider, dict[Goal, int]] = {
         "spinout": 10,
     },
     "bkw": {
-        "halt": 20,
+        "halt": 19,
         "blank": 0,
-        "spinout": 7,
+        "spinout": 5,
         "twostep": 0,
         "zloop": 0,
     },
@@ -4110,7 +4110,6 @@ FALSE_NEGATIVES: dict[Decider, dict[Goal, set[str]]] = {
         "halt": {
             "1RB 2RA 1LB  0LC 0RA 1LA  ... 2LA ...",
             "1RB 1RD  1LC 0RC  1RA 1LD  0RE 0LB  ... 1RC",
-            "1RB 1RE  1LC 1RB  0RA 0LD  1LB 1LD  ... 0RA",
             "1RB ...  1LC 0LD  1RA 0LD  1RE 0LC  0RE 1RF  1LF 1LB",
             "1RB ...  1LC 1LB  1RA 0LD  1RE 0LC  0RE 0RF  1LA 0LA",
             "1RB ...  1LC 1LB  1RA 0LD  1RE 0LC  0RE 1RF  1LB 1LC",
@@ -4131,11 +4130,9 @@ FALSE_NEGATIVES: dict[Decider, dict[Goal, set[str]]] = {
         },
         "blank": set(),
         "spinout": {
-            "1RB 2RA 3LA 0RB  2LB 3LA 1LB 2RB",
             "1RB 2RA 3LB 2RA  0LB 2LA 3LA 0RA",
             "1RB 2RB 3LA 2RA  2LB 1LA 1LB 3RB",
             "1RB 3LA 1LB 0RB  2LB 2RA 3LA 1RA",
-            "1RB 3RB 1RA 0RA  2LB 2LA 1LA 3LB",
             "1RB 0RC  1LC 1RA  0RC 1RD  1LE 0RB  1LB 0LD",
             "1RB 0RC 1LB  2LC 2RD 1LC  1RC 0LC 1LB  ... 1RA ...",
         },
