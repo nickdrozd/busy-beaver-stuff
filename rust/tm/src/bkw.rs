@@ -5318,8 +5318,9 @@ impl Segment {
     }
 }
 
-// The two words denote a family with 2*k extra copies of one symbol.
-// Ambiguous insertion points within the same run denote the same family.
+// The longer word inserts a nonempty word; repeat it k times.
+// Moving the insertion across x changes the word u to v with ux = xv,
+// so u^k x = x v^k. Any matching insertion gives the same family.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct SegmentFamily {
     base: Segment,
@@ -5328,19 +5329,37 @@ struct SegmentFamily {
 }
 
 impl SegmentFamily {
-    fn insertion(a: &[usize], b: &[usize]) -> Option<usize> {
-        if b.len() != a.len() + 2 {
+    fn from_pair(base: &Segment, other: &Segment) -> Option<Self> {
+        if (base.state, base.right) != (other.state, other.right) {
             return None;
         }
-        (0..=a.len()).find(|&i| {
-            b[i] == b[i + 1] && a[..i] == b[..i] && a[i..] == b[i + 2..]
+        Self::insertion(&base.cells, &other.cells)?;
+        Some(Self {
+            base: base.clone(),
+            longer: other.cells.clone(),
+            outside: [false; 2],
         })
+    }
+
+    fn insertion(a: &[usize], b: &[usize]) -> Option<usize> {
+        if b.len() <= a.len() {
+            return None;
+        }
+        let period = b.len() - a.len();
+        // The rightmost possible insertion follows the common prefix.
+        let i = a
+            .iter()
+            .zip(b)
+            .position(|(x, y)| x != y)
+            .unwrap_or(a.len());
+        (a[i..] == b[i + period..]).then_some(i)
     }
 
     fn successor(&self) -> Option<Self> {
         let i = Self::insertion(&self.base.cells, &self.longer)?;
+        let period = self.longer.len() - self.base.cells.len();
         let mut longer = self.longer.clone();
-        longer.splice(i..i, [self.longer[i]; 2]);
+        longer.splice(i..i, self.longer[i..i + period].iter().copied());
         Some(Self {
             base: Segment {
                 state: self.base.state,
@@ -5381,9 +5400,27 @@ struct SegmentProof<'a, const S: usize, const C: usize> {
     search: &'a RunCrossings,
     rules: Vec<(SegmentFamily, SegmentFamily)>,
     fuel: usize,
+    max_width: usize,
+    blank_tape: bool,
 }
 
 impl<const S: usize, const C: usize> SegmentProof<'_, S, C> {
+    // For whole-tape blank targets only the disjunction matters.
+    // Store that bit in the first slot so equivalent rules share a key.
+    fn outside(
+        &self,
+        tape: &SegmentFamily,
+        start: usize,
+        end: usize,
+    ) -> [bool; 2] {
+        let ink = tape.outside_of(start, end);
+        if self.blank_tape {
+            [ink[0] || ink[1], false]
+        } else {
+            ink
+        }
+    }
+
     // An outside bit guarantees ink. A clear bit makes no promise.
     // Ignoring neighbor tests enlarges the forbidden set.
     fn advance(
@@ -5471,38 +5508,41 @@ impl<const S: usize, const C: usize> SegmentProof<'_, S, C> {
     }
 
     // Prove input(k+1) -> output(k+1) using only rules at k. The head
-    // positions delimit the variable run in the two representative words.
+    // positions delimit the repeated word in the two representative words.
     #[expect(clippy::many_single_char_names)]
     fn verify(&mut self, index: usize) -> Option<()> {
         let input = self.rules[index].0.successor()?;
         let expected = self.rules[index].1.successor()?;
+        let period = input.longer.len() - input.base.cells.len();
         let p = input.base.entry();
-        let q = if input.base.right { 0 } else { p + 2 };
+        let q = if input.base.right { 0 } else { p + period };
         let mut todo = vec![(input, p, q)];
         let mut seen = Set::new();
         while let Some((tape, p, q)) = todo.pop() {
             self.fuel = self.fuel.checked_sub(1)?;
             let n = tape.base.cells.len();
             if p >= n {
-                if q >= n + 2 && tape == expected {
+                if q >= n + period && tape == expected {
                     return Some(());
                 }
                 continue;
             }
-            if q >= n + 2 || !seen.insert((tape.clone(), p, q)) {
+            if q >= n + period || !seen.insert((tape.clone(), p, q)) {
                 continue;
             }
             // A literal step must leave the insertion wholly on one side.
             let x = &tape.base.cells;
             let y = &tape.longer;
             if x[p] == y[q]
-                && (SegmentFamily::insertion(&x[..p], &y[..q])
-                    .is_some()
-                    || SegmentFamily::insertion(
-                        &x[p + 1..],
-                        &y[q + 1..],
-                    )
-                    .is_some())
+                && ((q == p + period
+                    && SegmentFamily::insertion(&x[..p], &y[..q])
+                        .is_some())
+                    || (q == p
+                        && SegmentFamily::insertion(
+                            &x[p + 1..],
+                            &y[q + 1..],
+                        )
+                        .is_some()))
             {
                 let mut next = tape.clone();
                 self.advance(&mut next.base, p, tape.outside)?;
@@ -5520,10 +5560,10 @@ impl<const S: usize, const C: usize> SegmentProof<'_, S, C> {
             // Alignment determines the entry edge. The last move
             // can point away from this segment after a reversal.
             let right = p == q;
-            if !right && q != p + 2 {
+            if !right && q != p + period {
                 continue;
             }
-            for width in 1..=2 {
+            for width in 1..=self.max_width.min(n) {
                 let start = if right {
                     p
                 } else {
@@ -5533,7 +5573,8 @@ impl<const S: usize, const C: usize> SegmentProof<'_, S, C> {
                     continue;
                 }
                 let end = start + width;
-                if x[..start] != y[..start] || x[end..] != y[end + 2..]
+                if x[..start] != y[..start]
+                    || x[end..] != y[end + period..]
                 {
                     continue;
                 }
@@ -5543,21 +5584,21 @@ impl<const S: usize, const C: usize> SegmentProof<'_, S, C> {
                         right,
                         cells: x[start..end].to_vec(),
                     },
-                    longer: y[start..end + 2].to_vec(),
-                    outside: tape.outside_of(start, end),
+                    longer: y[start..end + period].to_vec(),
+                    outside: self.outside(&tape, start, end),
                 }) else {
                     continue;
                 };
                 let mut next = tape.clone();
                 next.base.cells[start..end]
                     .copy_from_slice(&out.base.cells);
-                next.longer[start..end + 2]
+                next.longer[start..end + period]
                     .copy_from_slice(&out.longer);
                 next.base.state = out.base.state;
                 next.base.right = out.base.right;
                 let back = start.wrapping_sub(1);
                 let (a, b) = if out.base.right {
-                    (end, end + 2)
+                    (end, end + period)
                 } else {
                     (back, back)
                 };
@@ -5567,49 +5608,77 @@ impl<const S: usize, const C: usize> SegmentProof<'_, S, C> {
         None
     }
 
+    // Two consecutive cycles supply the concrete base cases for every
+    // phase. Require the final extension to add exactly one more word.
+    fn seed(
+        &mut self,
+        start: &Segment,
+        exits: &[Segment],
+    ) -> Option<()> {
+        let period = exits.len() / 2;
+        let (first, second) = exits.split_at(period);
+        let later = first.last()?.clone().extend();
+        let mut input = SegmentFamily::from_pair(start, &later)?;
+        let expected = input.successor()?;
+        self.rules.clear();
+        for (a, b) in first.iter().zip(second) {
+            let output = SegmentFamily::from_pair(a, b)?;
+            self.rules.push((input, output.clone()));
+            input = output.extend();
+        }
+        (input == expected).then_some(())
+    }
+
     fn closes(&mut self) -> Option<()> {
-        let mut start = Segment {
+        let initial = Segment {
             state: 0,
             right: true,
             cells: vec![0],
         };
-        for width in 1..=8 {
-            let next = self.exit(start.clone(), [false; 2])?.extend();
-            if width >= 5 {
-                let later =
-                    self.exit(next.clone(), [false; 2])?.extend();
-                if (start.state, start.right)
-                    == (later.state, later.right)
-                    && SegmentFamily::insertion(
-                        &start.cells,
-                        &later.cells,
-                    )
-                    .is_some()
-                {
-                    self.rules.clear();
-                    let input = SegmentFamily {
-                        base: start.clone(),
-                        longer: later.cells,
-                        outside: [false; 2],
-                    };
-                    if let Some(first) = self.propose(input.clone())
-                        && let Some(second) =
-                            self.propose(first.extend())
-                        && second.extend() == input.successor()?
+        let mut entry = initial.clone();
+        let mut exits = Vec::new();
+        // Bound the trace, not the alphabet or the shape of the word.
+        // Reuse checked exits across periods and subsegment widths.
+        while exits.len() < 32 {
+            let Some(exit) = self.exit(entry, [false; 2]) else {
+                break;
+            };
+            entry = exit.clone().extend();
+            exits.push(exit);
+        }
+        self.fuel = 0x8000;
+        // Try longer periods before spending the budget on later
+        // occurrences of the same short candidate.
+        for offset in 0..exits.len().saturating_sub(1) {
+            let start = if offset == 0 {
+                initial.clone()
+            } else {
+                exits[offset - 1].clone().extend()
+            };
+            for period in 1..=(exits.len() - offset) / 2 {
+                let sample = &exits[offset..offset + 2 * period];
+                if self.seed(&start, sample).is_none() {
+                    continue;
+                }
+                // Each successful verification can append dependencies.
+                // All of them must close under the same induction.
+                for width in 2..=4 {
+                    self.max_width = width;
+                    self.rules.truncate(period);
+                    let mut index = 0;
+                    while index < self.rules.len()
+                        && self.verify(index).is_some()
                     {
-                        let mut index = 0;
-                        while index < self.rules.len()
-                            && self.verify(index).is_some()
-                        {
-                            index += 1;
-                        }
-                        if index == self.rules.len() {
-                            return Some(());
-                        }
+                        index += 1;
+                    }
+                    if index == self.rules.len() {
+                        return Some(());
+                    }
+                    if self.fuel == 0 {
+                        return None;
                     }
                 }
             }
-            start = next;
         }
         None
     }
@@ -5868,7 +5937,9 @@ impl RunCrossings {
             instrs,
             search: &search,
             rules: Vec::new(),
-            fuel: 0x1000,
+            fuel: 0x2000,
+            max_width: 2,
+            blank_tape,
         };
         if proof.closes().is_some() {
             return Refuted(0);
