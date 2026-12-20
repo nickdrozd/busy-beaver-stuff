@@ -104,7 +104,6 @@ pub struct MultiCollector<
     bkw: [Decider<s, c>; n],
     rec_prover_short: Pipeline<s, c>,
     rec_prover_long: Pipeline<s, c>,
-    far: [Decider<s, c>; n],
 }
 
 impl<const s: usize, const c: usize, const n: usize>
@@ -115,7 +114,6 @@ impl<const s: usize, const c: usize, const n: usize>
         bkw: [Decider<s, c>; n],
         rec_prover_short: Pipeline<s, c>,
         rec_prover_long: Pipeline<s, c>,
-        far: [Decider<s, c>; n],
     ) -> Self {
         Self {
             progs: core::array::from_fn(|_| Vec::new()),
@@ -124,7 +122,6 @@ impl<const s: usize, const c: usize, const n: usize>
             bkw,
             rec_prover_short,
             rec_prover_long,
-            far,
         }
     }
 
@@ -172,8 +169,6 @@ impl<const s: usize, const c: usize, const n: usize> Harvester<s, c>
         if (self.rec_prover_long)(prog, config) {
             return;
         }
-
-        Self::run_deciders(&mut alive, &self.far, prog);
 
         alive.into_iter().zip(self.progs.iter_mut()).for_each(
             |(alive, progs)| {

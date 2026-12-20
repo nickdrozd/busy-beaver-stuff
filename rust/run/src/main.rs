@@ -174,12 +174,6 @@ macro_rules! assert_holdouts {
                             prog.term_or_rec(LIN_MAX, config.to_mut()).is_settled()
                                 || prog.prover_settled(INF_MOR)
                         },
-                        [ $( |prog| match $goal {
-                            0 => prog.far_cant_halt(FAR_8),
-                            1 => prog.far_cant_spinout(FAR_8),
-                            2 => prog.far_cant_blank(FAR_8),
-                            _ => unreachable!(),
-                        } ),* ],
                     ),
                     [ $( $goal => $case ),* ]
                 );
@@ -349,7 +343,6 @@ fn _5_2_0(prog: &Prog<5, 2>, config: &mut PassConfig<'_>) -> bool {
         || prog.prover_settled(INF_MIN)
         || prog.term_or_rec(LIN_MAX, config.to_mut()).is_settled()
         || prog.prover_settled(INF_MOR)
-        || prog.far_cant_halt(3)
 }
 
 fn test_deciders() {
@@ -365,7 +358,6 @@ fn test_deciders() {
 /**************************************/
 
 const BKW_8: usize = 1000;
-const FAR_8: usize = 6;
 
 fn test_pipeline_8() {
     println!("pipeline 8 instrs");
