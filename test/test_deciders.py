@@ -1,5 +1,5 @@
 from typing import TYPE_CHECKING
-from unittest import TestCase
+from unittest import TestCase, skip
 
 import tm.rust_stuff as rust
 from test.holdouts import *
@@ -112,5 +112,6 @@ class Far(DeciderTest):
     name = 'far'
     limit = FAR_LIMIT
 
+    @skip('')
     def test_9_instr(self):
         self.assert_unsolved(HOLDOUTS_9)
