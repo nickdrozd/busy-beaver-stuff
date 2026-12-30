@@ -19,7 +19,7 @@ use tree::{Harvester as _, PassConfig};
 
 /**************************************/
 
-const TREE_LIM: Steps = 876;
+const TREE_LIM: Steps = 1_000;
 
 const LIN_MIN: Steps = 4_000;
 const LIN_MOR: Steps = 10_000;
@@ -52,7 +52,6 @@ macro_rules! assert_visited {
     }};
 
     (@run $scope:ident, $instrs:literal => [
-        $steps:expr,
         $total:expr,
         [ $( $instr:literal => $visited:expr ),* $(,)? ],
         $(,)?
@@ -60,7 +59,7 @@ macro_rules! assert_visited {
         $scope.spawn(move |_| {
             let (total, by_instr) =
                 Visited::<$instrs, $instrs>::run_instrs::<$instrs>(
-                    $steps,
+                    TREE_LIM,
                     &Visited::new,
                 );
 
@@ -77,7 +76,6 @@ macro_rules! assert_visited {
 
     (@run $scope:ident, ($states:literal, $colors:literal) => [
         $( $goal:literal => [
-            $steps:expr,
             $total:expr,
             [ $( $instr:literal => $visited:expr ),* $(,)? ],
             $(,)?
@@ -88,7 +86,7 @@ macro_rules! assert_visited {
                 let (total, by_instr) =
                     Visited::<$states, $colors>::run_params(
                         get_goal($goal),
-                        $steps,
+                        TREE_LIM,
                         &Visited::new,
                     );
 
@@ -138,15 +136,12 @@ macro_rules! assert_visited {
 }
 
 macro_rules! assert_holdouts {
-    ( $( ($states:literal, $colors:literal) => [ $( $goal:literal => ( $pipeline:ident, $steps:expr, ( $first:tt, $visited:expr ) ) ),* $(,)? ] ),* $(,)? ) => {{
-        rayon::scope(|s| { $( $( assert_holdouts!(@goal s, $states, $colors, $goal, $pipeline, $steps, $first, $visited); )* )* });
+    ( $( ($states:literal, $colors:literal) => [ $( $goal:literal => ( $pipeline:ident, $first:tt ) ),* $(,)? ] ),* $(,)? ) => {{
+        rayon::scope(|s| { $( $( assert_holdouts!(@goal s, $states, $colors, $goal, $pipeline, $first); )* )* });
     }};
 
     ( $( $instrs:literal => [
-        $steps:expr,
-        $visited:expr,
-        [ $( $goal:tt => $case:tt ),* $(,)? ],
-        $(,)?
+        $( $goal:tt => $case:tt ),* $(,)?
     ] ),* $(,)? ) => {{
         rayon::scope(|s| {
             $(
@@ -154,8 +149,6 @@ macro_rules! assert_holdouts {
                     @instrs_run
                     s,
                     $instrs,
-                    $steps,
-                    $visited,
                     &|| MultiCollector::new(
                         |prog, config| {
                             prog.term_or_rec(LIN_MIN, config.to_mut()).is_settled()
@@ -181,13 +174,13 @@ macro_rules! assert_holdouts {
         });
     }};
 
-    (@goal $scope:ident, $states:literal, $colors:literal, $goal:literal, $pipeline:ident, $steps:expr, $holdouts:ident, $visited:expr) => {{
+    (@goal $scope:ident, $states:literal, $colors:literal, $goal:literal, $pipeline:ident, $holdouts:ident) => {{
         $scope.spawn(move |_| {
             let (champs, holdouts) = $holdouts;
 
-            let (result, visited) = Collector::<$states, $colors>::run_params(
+            let (result, _) = Collector::<$states, $colors>::run_params(
                 get_goal($goal),
-                $steps,
+                TREE_LIM,
                 &|| Collector::new(|prog, config| {
                     prog.term_or_rec(LIN_MIN, config.to_mut()).is_settled()
                         || $pipeline(prog, config)
@@ -200,41 +193,28 @@ macro_rules! assert_holdouts {
                 holdouts,
                 result,
             );
-
-            if visited != $visited {
-                panic!(
-                    "(({}, {}), {}) visited mismatch:\n  old: {}\n  new: {}",
-                    $states,
-                    $colors,
-                    $goal,
-                    show_num($visited),
-                    show_num(visited),
-                );
-            }
         });
     }};
 
-    (@goal $scope:ident, $states:literal, $colors:literal, $goal:literal, $pipeline:ident, $steps:expr, $leaves:literal, $visited:expr) => {{
+    (@goal $scope:ident, $states:literal, $colors:literal, $goal:literal, $pipeline:ident, $leaves:literal) => {{
         $scope.spawn(move |_| {
-            let result = HoldoutVisited::<$states, $colors>::run_params(
+            let (leaves, _) = HoldoutVisited::<$states, $colors>::run_params(
                 get_goal($goal),
-                $steps,
+                TREE_LIM,
                 &|| HoldoutVisited::new(|prog, config| {
                     prog.term_or_rec(LIN_MIN, config.to_mut()).is_settled()
                         || $pipeline(prog, config)
                 }),
             );
 
-            if result != ($leaves, $visited) {
+            if leaves != $leaves {
                 panic!(
-                    "(({}, {}), {}) result mismatch:\n  old: ({}, {})\n  new: ({}, {})",
+                    "(({}, {}), {}) count mismatch:\n  old: {}\n  new: {}",
                     $states,
                     $colors,
                     $goal,
                     show_num($leaves),
-                    show_num($visited),
-                    show_num(result.0),
-                    show_num(result.1),
+                    show_num(leaves),
                 );
             }
         });
@@ -243,26 +223,15 @@ macro_rules! assert_holdouts {
     (@instrs_run
         $scope:ident,
         $instrs:literal,
-        $steps:expr,
-        $visited:expr,
         $harvester:expr,
         [ $( $goal:tt => $case:tt ),* $(,)? ]
     ) => {{
         $scope.spawn(move |_| {
-            let (result, visited) = MultiCollector::<
+            let (result, _) = MultiCollector::<
                 $instrs,
                 $instrs,
                 { [$(stringify!($case)),*].len() },
-            >::run_instrs::<$instrs>($steps, $harvester);
-
-            if visited != $visited {
-                panic!(
-                    "{} visited mismatch:\n  old: {}\n  new: {}",
-                    $instrs,
-                    show_num($visited),
-                    show_num(visited),
-                );
-            }
+            >::run_instrs::<$instrs>(TREE_LIM, $harvester);
 
             let mut results = result.into_iter();
             let mut failed = false;
@@ -350,7 +319,7 @@ fn test_deciders() {
 
     assert_holdouts![
         (5, 2) => [
-            0 => (_5_2_0, TREE_LIM, (_5_2_0_, 72_682_619)),
+            0 => (_5_2_0, _5_2_0_),
         ],
     ];
 }
@@ -364,13 +333,9 @@ fn test_pipeline_8() {
 
     assert_holdouts![
         8 => [
-            500,
-            4_169_210_444,
-            [
-                0 => _8_0_,
-                1 => _8_1_,
-                2 => _8_2_,
-            ],
+            0 => _8_0_,
+            1 => _8_1_,
+            2 => _8_2_,
         ],
     ];
 }
@@ -382,8 +347,7 @@ fn test_enum() {
 
     assert_visited![
         8 => [
-            500,
-            4_169_210_444,
+            4_169_210_583,
             [
                 "0LB" => 51_318_890,
                 "0LA" => 58_330_838,
@@ -391,128 +355,120 @@ fn test_enum() {
                 "1LA" => 110_003_966,
                 "0RC" => 238_384_367,
                 "0LC" => 250_885_144,
-                "2LB" => 266_519_598,
-                "1RC" => 273_870_294,
-                "1LC" => 372_854_693,
-                "2LA" => 406_088_755,
+                "2LB" => 266_519_617,
+                "1RC" => 273_870_293,
+                "1LC" => 372_854_734,
+                "2LA" => 406_088_791,
                 "2RC" => 874_688_702,
-                "2LC" => 1_186_196_583,
+                "2LC" => 1_186_196_627,
             ],
         ],
         (5, 2) => [
             0 => [
-                700,
-                72_682_622,
+                72_682_617,
                 [
-                    "0LB" => 1_403_879,
+                    "0LB" => 1_403_878,
                     "0LA" => 1_816_063,
                     "1LB" => 3_266_544,
                     "1LA" => 6_210_836,
                     "0LC" => 7_881_650,
-                    "0RC" => 12_241_936,
-                    "1RC" => 18_740_752,
-                    "1LC" => 21_120_962,
+                    "0RC" => 12_241_935,
+                    "1RC" => 18_740_751,
+                    "1LC" => 21_120_960,
                 ],
             ],
             1 => [
-                TREE_LIM,
-                76_849_961,
+                76_850_004,
                 [
                     "0LA" => 1_518_825,
-                    "0LB" => 2_567_344,
-                    "1LB" => 6_920_114,
-                    "1LA" => 7_471_927,
-                    "0LC" => 7_660_683,
-                    "0RC" => 14_699_854,
-                    "1RC" => 16_573_710,
-                    "1LC" => 19_437_504,
+                    "0LB" => 2_567_341,
+                    "1LB" => 6_920_112,
+                    "1LA" => 7_471_925,
+                    "0LC" => 7_660_698,
+                    "0RC" => 14_699_898,
+                    "1RC" => 16_573_717,
+                    "1LC" => 19_437_488,
                 ],
             ],
             2 => [
-                TREE_LIM,
-                278_918_904,
+                278_919_313,
                 [
-                    "0LB" => 3_862_795,
-                    "0LA" => 5_725_451,
-                    "1LB" => 10_830_189,
-                    "0LC" => 24_224_679,
-                    "1LA" => 25_095_099,
-                    "0RC" => 47_677_337,
-                    "1RC" => 77_326_103,
-                    "1LC" => 84_177_251,
+                    "0LB" => 3_862_793,
+                    "0LA" => 5_725_469,
+                    "1LB" => 10_830_223,
+                    "0LC" => 24_224_698,
+                    "1LA" => 25_095_096,
+                    "0RC" => 47_677_407,
+                    "1RC" => 77_326_221,
+                    "1LC" => 84_177_406,
                 ],
             ],
         ],
         (3, 3) => [
             1 => [
-                3_000,
-                25_336_522,
+                25_336_545,
                 [
                     "0LA" => 364_721,
-                    "0LC" => 825_234,
-                    "1RC" => 902_112,
-                    "0RC" => 1_238_840,
-                    "0LB" => 1_650_853,
-                    "1LC" => 1_701_959,
-                    "2RC" => 1_825_934,
-                    "1LA" => 2_043_823,
-                    "2LC" => 2_178_761,
-                    "2LA" => 3_044_808,
-                    "1LB" => 4_731_997,
-                    "2LB" => 4_827_480,
+                    "0LC" => 825_236,
+                    "1RC" => 902_115,
+                    "0RC" => 1_238_853,
+                    "0LB" => 1_650_859,
+                    "1LC" => 1_701_974,
+                    "2RC" => 1_825_941,
+                    "1LA" => 2_043_827,
+                    "2LC" => 2_178_756,
+                    "2LA" => 3_044_833,
+                    "1LB" => 4_731_957,
+                    "2LB" => 4_827_473,
                 ],
             ],
             2 => [
-                3_000,
-                65_138_633,
+                65_136_476,
                 [
-                    "0LB" => 1_538_862,
-                    "0LA" => 1_744_182,
-                    "0RC" => 2_217_440,
-                    "0LC" => 3_056_016,
-                    "1LB" => 3_914_697,
-                    "2LB" => 3_952_996,
-                    "1RC" => 4_670_574,
-                    "1LA" => 7_335_165,
-                    "2RC" => 8_040_708,
-                    "1LC" => 8_398_517,
-                    "2LC" => 9_653_074,
-                    "2LA" => 10_616_402,
+                    "0LB" => 1_538_865,
+                    "0LA" => 1_744_166,
+                    "0RC" => 2_217_355,
+                    "0LC" => 3_055_943,
+                    "1LB" => 3_914_573,
+                    "2LB" => 3_952_972,
+                    "1RC" => 4_670_430,
+                    "1LA" => 7_334_951,
+                    "2RC" => 8_040_279,
+                    "1LC" => 8_397_997,
+                    "2LC" => 9_652_558,
+                    "2LA" => 10_616_387,
                 ],
             ],
         ],
         (2, 5) => [
             0 => [
-                TREE_LIM,
-                60_133_714,
+                60_133_960,
                 [
-                    "0LA" => 1_399_305,
+                    "0LA" => 1_399_304,
                     "0LB" => 1_549_988,
-                    "1LB" => 3_435_112,
+                    "1LB" => 3_435_111,
                     "1LA" => 3_737_843,
-                    "2LB" => 14_555_195,
-                    "2LA" => 35_456_271,
+                    "2LB" => 14_555_192,
+                    "2LA" => 35_456_522,
                 ],
             ],
             1 => [
-                TREE_LIM,
-                128_014_114,
+                128_015_640,
                 [
-                    "0LB" => 9_588_668,
-                    "1LB" => 23_668_285,
-                    "2LB" => 94_757_161,
+                    "0LB" => 9_588_728,
+                    "1LB" => 23_668_611,
+                    "2LB" => 94_758_301,
                 ],
             ],
             2 => [
-                TREE_LIM,
-                209_082_323,
+                209_089_479,
                 [
-                    "0LA" => 4_519_600,
-                    "0LB" => 4_767_975,
-                    "1LB" => 10_621_624,
-                    "1LA" => 11_364_740,
-                    "2LB" => 44_768_935,
-                    "2LA" => 133_039_449,
+                    "0LA" => 4_519_858,
+                    "0LB" => 4_768_008,
+                    "1LB" => 10_621_903,
+                    "1LA" => 11_365_109,
+                    "2LB" => 44_769_628,
+                    "2LA" => 133_044_973,
                 ],
             ],
         ],
@@ -524,7 +480,6 @@ fn test_enum_slow() {
 
     assert_visited![
         9 => [
-            1000,
             252_830_536_471,
             [
                 "0LB" => 2_689_123_397,
@@ -543,31 +498,29 @@ fn test_enum_slow() {
         ],
         (6, 2) => [
             0 => [
-                TREE_LIM,
-                20_368_321_792,
+                20_368_334_456,
                 [
-                    "0LB" => 301_977_086,
-                    "0LA" => 395_597_726,
-                    "1LB" => 708_163_348,
-                    "1LA" => 1_308_680_518,
-                    "0LC" => 2_250_632_116,
-                    "0RC" => 3_861_944_967,
-                    "1RC" => 5_565_707_594,
-                    "1LC" => 5_975_618_437,
+                    "0LB" => 301_977_125,
+                    "0LA" => 395_597_841,
+                    "1LB" => 708_163_717,
+                    "1LA" => 1_308_680_767,
+                    "0LC" => 2_250_633_189,
+                    "0RC" => 3_861_947_689,
+                    "1RC" => 5_565_711_245,
+                    "1LC" => 5_975_622_883,
                 ],
             ],
         ],
         (2, 6) => [
             0 => [
-                TREE_LIM,
-                20_492_395_089,
+                20_492_730_529,
                 [
-                    "0LB" => 389_285_810,
-                    "0LA" => 401_585_628,
-                    "1LB" => 843_714_024,
-                    "1LA" => 974_355_615,
-                    "2LB" => 4_944_290_194,
-                    "2LA" => 12_939_163_818,
+                    "0LB" => 389_287_365,
+                    "0LA" => 401_591_270,
+                    "1LB" => 843_724_948,
+                    "1LA" => 974_371_554,
+                    "2LB" => 4_944_337_133,
+                    "2LA" => 12_939_418_259,
                 ],
             ],
         ],
